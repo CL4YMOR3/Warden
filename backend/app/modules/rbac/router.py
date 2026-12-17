@@ -1,0 +1,585 @@
+from datetime import datetime, timedelta, timezone
+import secrets
+from uuid import UUID
+import jwt
+from fastapi import APIRouter, Cookie, Depends, HTTPException, Request, Response, status
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.audit import record_audit
+from app.core.config import settings
+from app.core.db import get_db
+from app.core.rate_limit import SlidingWindowRateLimiter
+from app.core.rbac import AuthContext, build_auth_context, get_current_auth, require_permission
+from app.core.security import create_token, decode_token, hash_password, verify_password
+from app.modules.rbac.models import AuditLog, Invite, Permission, Role, User, UserScope
+from app.modules.rbac.schemas import (
+    AuditLogOut,
+    InviteCreateRequest,
+    InviteOut,
+    InvitePreviewOut,
+    LoginRequest,
+    PermissionOut,
+    RefreshRequest,
+    RoleCreateRequest,
+    RoleOut,
+    RoleUpdateRequest,
+    SignupRequest,
+    TokenResponse,
+    UserCreateRequest,
+    UserMeOut,
+    UserUpdateRequest,
+)
+
+router = APIRouter(prefix="/api/v1", tags=["Auth, Users, Invites & RBAC"])
+_login_limiter = SlidingWindowRateLimiter(max_requests=settings.LOGIN_RATE_LIMIT_PER_MIN, window_seconds=60)
+REFRESH_COOKIE_NAME = "__session"  # Firebase Hosting only forwards the __session cookie to Cloud Run
+
+
+def _set_refresh_cookie(response: Response, refresh_token: str) -> None:
+    response.set_cookie(
+        key=REFRESH_COOKIE_NAME,
+        value=refresh_token,
+        httponly=True,
+        secure=settings.COOKIE_SECURE,
+        samesite=settings.COOKIE_SAMESITE,
+        max_age=settings.REFRESH_TOKEN_EXPIRE_DAYS * 86400,
+        path="/api/v1/auth",
+    )
+
+
+def _serialize_me(ctx: AuthContext) -> UserMeOut:
+    return UserMeOut(
+        id=ctx.user.id,
+        email=ctx.user.email,
+        full_name=ctx.user.full_name,
+        org_name=ctx.user.org_name,
+        team_name=ctx.user.team_name,
+        manager_id=ctx.user.manager_id,
+        is_active=ctx.user.is_active,
+        is_superuser=ctx.is_superuser,
+        onboarded_at=ctx.user.onboarded_at,
+        roles=sorted(ctx.roles),
+        permissions=sorted(ctx.permissions),
+        scopes={k: sorted(v) for k, v in ctx.scopes.items()},
+    )
+
+
+def _serialize_role(role: Role) -> RoleOut:
+    return RoleOut(
+        id=role.id,
+        name=role.name,
+        description=role.description,
+        is_system=role.is_system,
+        permissions=sorted(p.code for p in role.permissions),
+    )
+
+
+def _serialize_invite(inv: Invite, role_name: str) -> InviteOut:
+    base = settings.PUBLIC_APP_URL.rstrip("/")
+    return InviteOut(
+        id=inv.id,
+        token=inv.token,
+        url=f"{base}/invite/{inv.token}",
+        email=inv.email,
+        role_id=inv.role_id,
+        role_name=role_name,
+        team_name=inv.team_name,
+        manager_id=inv.manager_id,
+        assigned_site_ids=inv.assigned_site_ids or [],
+        status=inv.status,
+        expires_at=inv.expires_at,
+        created_at=inv.created_at,
+    )
+
+
+@router.get("/auth/bootstrap-status")
+async def bootstrap_status(db: AsyncSession = Depends(get_db)):
+    """Indicates whether the first Super Admin account still needs to be created."""
+    user_count = (await db.execute(select(func.count(User.id)))).scalar_one()
+    return {"needs_super_admin": user_count == 0}
+
+
+@router.post("/auth/signup", response_model=TokenResponse, status_code=status.HTTP_201_CREATED)
+async def signup(
+    payload: SignupRequest,
+    request: Request,
+    response: Response,
+    db: AsyncSession = Depends(get_db),
+):
+    client_ip = request.client.host if request.client else "unknown"
+    if not await _login_limiter.allow_shared(db, f"signup:{client_ip}"):
+        raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail="Too many signup attempts")
+
+    normalized_email = payload.email.lower()
+    existing = (await db.execute(select(User).where(User.email == normalized_email))).scalar_one_or_none()
+    if existing:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Email already registered")
+
+    total_users = (await db.execute(select(func.count(User.id)))).scalar_one()
+    is_first_user = total_users == 0
+
+    assigned_roles: list[Role] = []
+    user_scopes: list[UserScope] = []
+    team_name = "Executive" if is_first_user else "Operations"
+    manager_id: UUID | None = None
+    org_name = payload.org_name
+
+    if is_first_user:
+        super_role = (await db.execute(select(Role).where(Role.name == "SuperAdmin"))).scalar_one_or_none()
+        if not super_role:
+            super_role = Role(name="SuperAdmin", description="Full organization control", is_system=True)
+            db.add(super_role)
+            await db.flush()
+        assigned_roles = [super_role]
+    else:
+        if not payload.invite_token:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="An invite link is required after the Super Admin account is created.",
+            )
+        invite = (
+            await db.execute(
+                select(Invite).where(
+                    Invite.token == payload.invite_token,
+                    Invite.status == "PENDING",
+                )
+            )
+        ).scalar_one_or_none()
+        now_utc = datetime.now(timezone.utc)
+        expires_at = invite.expires_at if invite else None
+        if expires_at and expires_at.tzinfo is None:
+            expires_at = expires_at.replace(tzinfo=timezone.utc)
+        if not invite or (expires_at and expires_at < now_utc):
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid or expired invite link.")
+        if invite.email.lower() != normalized_email:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Invite link is bound to a different email address.",
+            )
+        role = (await db.execute(select(Role).where(Role.id == invite.role_id))).scalar_one_or_none()
+        if role:
+            assigned_roles = [role]
+        team_name = invite.team_name
+        manager_id = invite.manager_id
+        for sid in invite.assigned_site_ids or []:
+            try:
+                user_scopes.append(UserScope(scope_type="site", scope_id=UUID(str(sid))))
+            except ValueError:
+                continue
+        invite.status = "ACCEPTED"
+
+    user = User(
+        email=normalized_email,
+        full_name=payload.full_name,
+        password_hash=hash_password(payload.password),
+        org_name=org_name,
+        team_name=team_name,
+        manager_id=manager_id,
+        is_superuser=is_first_user,
+        onboarded_at=datetime.now(timezone.utc),
+        roles=assigned_roles,
+        scopes=user_scopes,
+    )
+    db.add(user)
+    await db.flush()
+    await record_audit(
+        db,
+        actor_user_id=user.id,
+        action="auth.signup.super_admin" if is_first_user else "auth.signup.invite",
+        entity_type="user",
+        entity_id=str(user.id),
+        details={"email": user.email, "team_name": team_name, "is_superuser": is_first_user},
+        ip_address=client_ip,
+    )
+    await db.commit()
+    await db.refresh(user)
+
+    ctx = build_auth_context(user)
+    access = create_token(str(user.id), "access")
+    refresh = create_token(str(user.id), "refresh")
+    _set_refresh_cookie(response, refresh)
+    return TokenResponse(access_token=access, refresh_token=refresh, user=_serialize_me(ctx))
+
+
+@router.get("/auth/invites/{token}", response_model=InvitePreviewOut)
+async def preview_invite(token: str, db: AsyncSession = Depends(get_db)):
+    invite = (
+        await db.execute(select(Invite).where(Invite.token == token, Invite.status == "PENDING"))
+    ).scalar_one_or_none()
+    if not invite:
+        raise HTTPException(status_code=404, detail="Invite not found or no longer active")
+    expires_at = invite.expires_at
+    if expires_at.tzinfo is None:
+        expires_at = expires_at.replace(tzinfo=timezone.utc)
+    if expires_at < datetime.now(timezone.utc):
+        raise HTTPException(status_code=400, detail="Invite link has expired")
+    role = (await db.execute(select(Role).where(Role.id == invite.role_id))).scalar_one_or_none()
+    return InvitePreviewOut(
+        email=invite.email,
+        role_name=role.name if role else "Member",
+        team_name=invite.team_name,
+        org_name=settings.APP_NAME,
+        expires_at=invite.expires_at,
+    )
+
+
+@router.post("/auth/login", response_model=TokenResponse)
+async def login(
+    payload: LoginRequest,
+    request: Request,
+    response: Response,
+    db: AsyncSession = Depends(get_db),
+):
+    client_ip = request.client.host if request.client else "unknown"
+    if not await _login_limiter.allow_shared(db, f"login:{client_ip}"):
+        raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail="Too many login attempts")
+
+    result = await db.execute(select(User).where(User.email == payload.email.lower()))
+    user = result.scalar_one_or_none()
+    if not user or not user.is_active or not verify_password(payload.password, user.password_hash):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid credentials")
+
+    ctx = build_auth_context(user)
+    access = create_token(str(user.id), "access")
+    refresh = create_token(str(user.id), "refresh")
+    _set_refresh_cookie(response, refresh)
+    return TokenResponse(access_token=access, refresh_token=refresh, user=_serialize_me(ctx))
+
+
+@router.post("/auth/refresh", response_model=TokenResponse)
+async def refresh_tokens(
+    response: Response,
+    payload: RefreshRequest | None = None,
+    session_cookie: str | None = Cookie(default=None, alias="__session"),
+    warden_refresh_token: str | None = Cookie(default=None),
+    db: AsyncSession = Depends(get_db),
+):
+    raw_token = (payload.refresh_token if payload and payload.refresh_token else None) or session_cookie or warden_refresh_token
+    if not raw_token:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Missing refresh token")
+    try:
+        user_id = UUID(decode_token(raw_token, expected_type="refresh"))
+    except (jwt.PyJWTError, ValueError):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid refresh token")
+
+    result = await db.execute(select(User).where(User.id == user_id, User.is_active.is_(True)))
+    user = result.scalar_one_or_none()
+    if not user:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="User not found")
+
+    ctx = build_auth_context(user)
+    access = create_token(str(user.id), "access")
+    refresh = create_token(str(user.id), "refresh")
+    _set_refresh_cookie(response, refresh)
+    return TokenResponse(access_token=access, refresh_token=refresh, user=_serialize_me(ctx))
+
+
+@router.post("/auth/logout", status_code=status.HTTP_204_NO_CONTENT)
+async def logout(response: Response):
+    response.delete_cookie(key=REFRESH_COOKIE_NAME, path="/api/v1/auth")
+
+
+@router.get("/auth/me", response_model=UserMeOut)
+async def get_me(auth: AuthContext = Depends(get_current_auth)):
+    return _serialize_me(auth)
+
+
+@router.get("/rbac/permissions", response_model=list[PermissionOut])
+async def list_permissions(
+    _: AuthContext = Depends(require_permission("rbac:read")),
+    db: AsyncSession = Depends(get_db),
+):
+    return list((await db.execute(select(Permission).order_by(Permission.module, Permission.code))).scalars().all())
+
+
+@router.get("/rbac/roles", response_model=list[RoleOut])
+async def list_roles(
+    _: AuthContext = Depends(require_permission("rbac:read")),
+    db: AsyncSession = Depends(get_db),
+):
+    roles = (await db.execute(select(Role).order_by(Role.name))).scalars().all()
+    return [_serialize_role(r) for r in roles]
+
+
+@router.post("/rbac/roles", response_model=RoleOut, status_code=status.HTTP_201_CREATED)
+async def create_custom_role(
+    payload: RoleCreateRequest,
+    request: Request,
+    auth: AuthContext = Depends(require_permission("rbac:manage")),
+    db: AsyncSession = Depends(get_db),
+):
+    exists = (await db.execute(select(Role).where(Role.name == payload.name))).scalar_one_or_none()
+    if exists:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Role name already exists")
+
+    perms = []
+    if payload.permission_codes:
+        perms = list((await db.execute(select(Permission).where(Permission.code.in_(payload.permission_codes)))).scalars().all())
+
+    role = Role(name=payload.name, description=payload.description, is_system=False, permissions=perms)
+    db.add(role)
+    await db.flush()
+    await record_audit(
+        db,
+        actor_user_id=auth.user.id,
+        action="rbac.role.create",
+        entity_type="role",
+        entity_id=str(role.id),
+        details={"name": role.name, "permissions": sorted(p.code for p in perms)},
+        ip_address=request.client.host if request.client else "",
+    )
+    await db.commit()
+    await db.refresh(role)
+    return _serialize_role(role)
+
+
+@router.put("/rbac/roles/{role_id}", response_model=RoleOut)
+async def update_role(
+    role_id: UUID,
+    payload: RoleUpdateRequest,
+    request: Request,
+    auth: AuthContext = Depends(require_permission("rbac:manage")),
+    db: AsyncSession = Depends(get_db),
+):
+    role = (await db.execute(select(Role).where(Role.id == role_id))).scalar_one_or_none()
+    if not role:
+        raise HTTPException(status_code=404, detail="Role not found")
+    if role.name == "SuperAdmin":
+        raise HTTPException(status_code=400, detail="SuperAdmin role cannot be modified")
+
+    if payload.name is not None:
+        role.name = payload.name
+    if payload.description is not None:
+        role.description = payload.description
+    if payload.permission_codes is not None:
+        perms = list((await db.execute(select(Permission).where(Permission.code.in_(payload.permission_codes)))).scalars().all())
+        role.permissions = perms
+
+    await record_audit(
+        db,
+        actor_user_id=auth.user.id,
+        action="rbac.role.update",
+        entity_type="role",
+        entity_id=str(role.id),
+        details={"name": role.name, "permissions": sorted(p.code for p in role.permissions)},
+        ip_address=request.client.host if request.client else "",
+    )
+    await db.commit()
+    await db.refresh(role)
+    return _serialize_role(role)
+
+
+@router.delete("/rbac/roles/{role_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_custom_role(
+    role_id: UUID,
+    request: Request,
+    auth: AuthContext = Depends(require_permission("rbac:manage")),
+    db: AsyncSession = Depends(get_db),
+):
+    role = (await db.execute(select(Role).where(Role.id == role_id))).scalar_one_or_none()
+    if not role:
+        raise HTTPException(status_code=404, detail="Role not found")
+    if role.is_system:
+        raise HTTPException(status_code=400, detail="System roles cannot be deleted; edit their permissions instead")
+
+    await record_audit(
+        db,
+        actor_user_id=auth.user.id,
+        action="rbac.role.delete",
+        entity_type="role",
+        entity_id=str(role.id),
+        details={"name": role.name},
+        ip_address=request.client.host if request.client else "",
+    )
+    await db.delete(role)
+    await db.commit()
+
+
+@router.get("/rbac/users", response_model=list[UserMeOut])
+async def list_users(
+    _: AuthContext = Depends(require_permission("rbac:read")),
+    db: AsyncSession = Depends(get_db),
+):
+    users = (await db.execute(select(User).order_by(User.email))).scalars().all()
+    return [_serialize_me(build_auth_context(u)) for u in users]
+
+
+@router.get("/rbac/org-tree")
+async def get_org_tree(
+    _: AuthContext = Depends(require_permission("rbac:read")),
+    db: AsyncSession = Depends(get_db),
+):
+    users = (await db.execute(select(User).order_by(User.full_name))).scalars().all()
+    by_manager: dict[str, list[dict]] = {}
+    for u in users:
+        key = str(u.manager_id) if u.manager_id else "ROOT"
+        by_manager.setdefault(key, []).append(_serialize_me(build_auth_context(u)).model_dump(mode="json"))
+    return {"tree": by_manager, "total_users": len(users)}
+
+
+@router.post("/rbac/users", response_model=UserMeOut, status_code=status.HTTP_201_CREATED)
+async def create_user(
+    payload: UserCreateRequest,
+    request: Request,
+    auth: AuthContext = Depends(require_permission("rbac:manage")),
+    db: AsyncSession = Depends(get_db),
+):
+    existing = (await db.execute(select(User).where(User.email == payload.email.lower()))).scalar_one_or_none()
+    if existing:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Email already registered")
+
+    roles = []
+    if payload.role_names:
+        roles = list((await db.execute(select(Role).where(Role.name.in_(payload.role_names)))).scalars().all())
+
+    user = User(
+        email=payload.email.lower(),
+        full_name=payload.full_name,
+        password_hash=hash_password(payload.password),
+        team_name=payload.team_name,
+        manager_id=payload.manager_id,
+        roles=roles,
+        scopes=[UserScope(scope_type=s.scope_type, scope_id=s.scope_id) for s in payload.scopes],
+    )
+    db.add(user)
+    await db.flush()
+    await record_audit(
+        db,
+        actor_user_id=auth.user.id,
+        action="rbac.user.create",
+        entity_type="user",
+        entity_id=str(user.id),
+        details={"email": user.email, "roles": payload.role_names, "team_name": payload.team_name},
+        ip_address=request.client.host if request.client else "",
+    )
+    await db.commit()
+    await db.refresh(user)
+    return _serialize_me(build_auth_context(user))
+
+
+@router.put("/rbac/users/{user_id}", response_model=UserMeOut)
+async def update_user(
+    user_id: UUID,
+    payload: UserUpdateRequest,
+    request: Request,
+    auth: AuthContext = Depends(require_permission("rbac:manage")),
+    db: AsyncSession = Depends(get_db),
+):
+    user = (await db.execute(select(User).where(User.id == user_id))).scalar_one_or_none()
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+    if user.is_superuser and payload.is_active is False:
+        raise HTTPException(status_code=400, detail="Super Admin cannot be suspended")
+
+    if payload.full_name is not None:
+        user.full_name = payload.full_name
+    if payload.team_name is not None:
+        user.team_name = payload.team_name
+    if payload.manager_id is not None:
+        if payload.manager_id == user.id:
+            raise HTTPException(status_code=400, detail="User cannot report to themselves")
+        user.manager_id = payload.manager_id
+    if payload.is_active is not None:
+        user.is_active = payload.is_active
+    if payload.role_names is not None:
+        user.roles = list((await db.execute(select(Role).where(Role.name.in_(payload.role_names)))).scalars().all())
+    if payload.scopes is not None:
+        user.scopes = [UserScope(scope_type=s.scope_type, scope_id=s.scope_id) for s in payload.scopes]
+
+    await record_audit(
+        db,
+        actor_user_id=auth.user.id,
+        action="rbac.user.update",
+        entity_type="user",
+        entity_id=str(user.id),
+        details={"roles": payload.role_names, "team_name": user.team_name, "is_active": user.is_active},
+        ip_address=request.client.host if request.client else "",
+    )
+    await db.commit()
+    await db.refresh(user)
+    return _serialize_me(build_auth_context(user))
+
+
+@router.post("/rbac/invites", response_model=InviteOut, status_code=status.HTTP_201_CREATED)
+async def create_invite(
+    payload: InviteCreateRequest,
+    request: Request,
+    auth: AuthContext = Depends(require_permission("rbac:manage")),
+    db: AsyncSession = Depends(get_db),
+):
+    role = (await db.execute(select(Role).where(Role.name == payload.role_name))).scalar_one_or_none()
+    if not role:
+        raise HTTPException(status_code=404, detail=f"Role not found: {payload.role_name}")
+    token = secrets.token_urlsafe(24)
+    inv = Invite(
+        token=token,
+        email=payload.email.lower(),
+        role_id=role.id,
+        team_name=payload.team_name,
+        manager_id=payload.manager_id,
+        assigned_site_ids=[str(s) for s in payload.assigned_site_ids],
+        status="PENDING",
+        created_by=auth.user.id,
+        expires_at=datetime.now(timezone.utc) + timedelta(days=payload.expires_in_days),
+    )
+    db.add(inv)
+    await db.flush()
+    await record_audit(
+        db,
+        actor_user_id=auth.user.id,
+        action="rbac.invite.create",
+        entity_type="invite",
+        entity_id=str(inv.id),
+        details={"email": inv.email, "role": role.name, "team_name": inv.team_name},
+        ip_address=request.client.host if request.client else "",
+    )
+    await db.commit()
+    await db.refresh(inv)
+    return _serialize_invite(inv, role.name)
+
+
+@router.get("/rbac/invites", response_model=list[InviteOut])
+async def list_invites(
+    _: AuthContext = Depends(require_permission("rbac:read")),
+    db: AsyncSession = Depends(get_db),
+):
+    invites = (await db.execute(select(Invite).order_by(Invite.created_at.desc()))).scalars().all()
+    roles = {r.id: r.name for r in (await db.execute(select(Role))).scalars().all()}
+    return [_serialize_invite(inv, roles.get(inv.role_id, "Member")) for inv in invites]
+
+
+@router.delete("/rbac/invites/{invite_id}", response_model=InviteOut)
+async def revoke_invite(
+    invite_id: UUID,
+    request: Request,
+    auth: AuthContext = Depends(require_permission("rbac:manage")),
+    db: AsyncSession = Depends(get_db),
+):
+    inv = (await db.execute(select(Invite).where(Invite.id == invite_id))).scalar_one_or_none()
+    if not inv:
+        raise HTTPException(status_code=404, detail="Invite not found")
+    inv.status = "REVOKED"
+    await record_audit(
+        db,
+        actor_user_id=auth.user.id,
+        action="rbac.invite.revoke",
+        entity_type="invite",
+        entity_id=str(inv.id),
+        details={"email": inv.email},
+        ip_address=request.client.host if request.client else "",
+    )
+    await db.commit()
+    await db.refresh(inv)
+    role = (await db.execute(select(Role).where(Role.id == inv.role_id))).scalar_one_or_none()
+    return _serialize_invite(inv, role.name if role else "Member")
+
+
+@router.get("/rbac/audit-logs", response_model=list[AuditLogOut])
+async def list_audit_logs(
+    limit: int = 100,
+    _: AuthContext = Depends(require_permission("rbac:read")),
+    db: AsyncSession = Depends(get_db),
+):
+    stmt = select(AuditLog).order_by(AuditLog.created_at.desc()).limit(min(limit, 500))
+    return list((await db.execute(stmt)).scalars().all())

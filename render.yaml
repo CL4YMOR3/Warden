@@ -1,0 +1,41 @@
+services:
+  - type: web
+    name: warden-api
+    runtime: docker
+    plan: free
+    region: singapore
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /health/ready
+    envVars:
+      - key: APP_NAME
+        value: Warden
+      - key: ENVIRONMENT
+        value: production
+      - key: COOKIE_SECURE
+        value: "true"
+      - key: COOKIE_SAMESITE
+        value: none
+      - key: STORAGE_BACKEND
+        value: db
+      - key: DEFAULT_TIMEZONE
+        value: Asia/Kolkata
+      - key: FACE_MATCH_THRESHOLD
+        value: "0.50"
+      - key: WEBAUTHN_RP_NAME
+        value: Warden
+      - key: JWT_SECRET_KEY
+        generateValue: true
+      - key: SEED_ADMIN_PASSWORD
+        generateValue: true
+      - key: DATABASE_URL
+        sync: false
+      - key: KYC_ENCRYPTION_KEY
+        sync: false
+      - key: PUBLIC_APP_URL
+        sync: false
+      - key: CORS_ORIGINS
+        sync: false
+      - key: WEBAUTHN_RP_ID
+        sync: false
+      - key: WEBAUTHN_ORIGIN
+        sync: false
