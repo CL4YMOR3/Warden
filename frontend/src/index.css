@@ -809,7 +809,7 @@ dialog.app-dialog::backdrop {
   .topbar { padding: 12px 14px 8px; gap: 8px; flex-wrap: wrap; }
   .topbar-left { flex: 1 1 auto; min-width: 0; }
   .topbar-cluster { max-width: 100%; flex-shrink: 1; flex-wrap: wrap; padding: 4px; gap: 4px; }
-  .topbar-user-chip { display: none; }
+  .topbar-user-chip { max-width: 145px !important; padding: 3px 8px; font-size: 0.72rem; }
   .page-title { font-size: 1.25rem; }
   .page-subtitle { font-size: 0.75rem; }
   .page-root { padding: 8px 14px 104px; }

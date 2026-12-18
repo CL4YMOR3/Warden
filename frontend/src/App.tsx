@@ -484,10 +484,12 @@ function AppShell() {
         const existingIdx = mergedRoles.findIndex(
           (r) => r.backendId === bid || r.id === bid || (slotId !== null && r.id === slotId)
         );
-        const mappedPerms =
-          Array.isArray(br.permission_codes) && br.permission_codes.length > 0
-            ? fromBackendPermissionCodes(br.permission_codes)
-            : undefined;
+        const rawCodes = Array.isArray(br.permissions)
+          ? br.permissions
+          : Array.isArray(br.permission_codes)
+            ? br.permission_codes
+            : null;
+        const mappedPerms = rawCodes !== null ? fromBackendPermissionCodes(rawCodes) : undefined;
         const mappedScope: "ALL" | "ASSIGNED" = br.site_scope_mode === "ALL" ? "ALL" : "ASSIGNED";
         const mappedAssignedSites: string[] = Array.isArray(br.assigned_site_ids)
           ? br.assigned_site_ids.map(String)
