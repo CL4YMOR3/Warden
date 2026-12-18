@@ -25,12 +25,6 @@ interface Props {
 
 type AuthMode = "signup" | "invite" | "login";
 
-const MODE_OPTIONS: { value: AuthMode; label: string }[] = [
-  { value: "signup", label: "Super Admin" },
-  { value: "invite", label: "Invite" },
-  { value: "login", label: "Sign in" },
-];
-
 export const AuthGate: React.FC<Props> = ({
   apiConnected,
   needsSuperAdmin,
@@ -39,11 +33,18 @@ export const AuthGate: React.FC<Props> = ({
   onAuthenticated,
   onCancelPreview,
 }) => {
-  const defaultMode: AuthMode =
-    initialMode || (inviteToken ? "invite" : needsSuperAdmin ? "signup" : "login");
+  const allowSuperAdminSignup = !apiConnected || needsSuperAdmin;
 
-  const [mode, setMode] = useState<AuthMode>(defaultMode);
-  const [orgName, setOrgName] = useState("Warden");
+  const resolveInitialMode = (): AuthMode => {
+    if (inviteToken) return "invite";
+    if (initialMode === "invite") return "invite";
+    if (initialMode === "signup" && allowSuperAdminSignup) return "signup";
+    if (initialMode === "login") return "login";
+    return allowSuperAdminSignup ? "signup" : "login";
+  };
+
+  const [mode, setMode] = useState<AuthMode>(resolveInitialMode);
+  const [orgName, setOrgName] = useState("");
   const [fullName, setFullName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -53,12 +54,29 @@ export const AuthGate: React.FC<Props> = ({
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
 
+  // If bootstrap status resolves after mount, ensure mode respects single-org lock
+  useEffect(() => {
+    if (!allowSuperAdminSignup && mode === "signup") {
+      setMode(inviteToken ? "invite" : "login");
+    }
+  }, [allowSuperAdminSignup, inviteToken, mode]);
+
   const idPrefix = useId();
   const orgId = `${idPrefix}-org`;
   const nameId = `${idPrefix}-name`;
   const emailId = `${idPrefix}-email`;
   const tokenId = `${idPrefix}-token`;
   const passwordId = `${idPrefix}-password`;
+
+  const modeOptions: { value: AuthMode; label: string }[] = allowSuperAdminSignup
+    ? [
+        { value: "signup", label: "Super Admin" },
+        { value: "login", label: "Sign in" },
+      ]
+    : [
+        { value: "login", label: "Sign in" },
+        { value: "invite", label: "Invite" },
+      ];
 
   useEffect(() => {
     if (!apiConnected || !token.trim() || mode !== "invite") {
@@ -155,35 +173,37 @@ export const AuthGate: React.FC<Props> = ({
           <div>
             <h1 id={`${idPrefix}-title`} className="auth-title">
               {mode === "signup"
-                ? "Create Super Admin"
+                ? "Set up your organization"
                 : mode === "invite"
                   ? "Join via invite link"
                   : "Sign in to Warden"}
             </h1>
             <p className="auth-subtitle">
               {mode === "signup"
-                ? "First signup sets up your organization and Super Admin role"
+                ? "First signup creates the Super Admin account for this deployment"
                 : mode === "invite"
-                  ? "Use the signed invite token from your Super Admin"
+                  ? "Use the signed invite link from your Super Admin"
                   : apiConnected
-                    ? "Connected to Neon PostgreSQL"
+                    ? "Invite-only workspace · Connected to Neon PostgreSQL"
                     : "Preview mode · switches to Neon when deployed"}
             </p>
           </div>
         </div>
 
-        <div style={{ marginBottom: 20 }}>
-          <LiquidSegmentedControl
-            layoutId="auth-mode-thumb"
-            ariaLabel="Authentication mode"
-            value={mode}
-            options={MODE_OPTIONS}
-            onChange={(next) => {
-              setMode(next);
-              setError("");
-            }}
-          />
-        </div>
+        {(allowSuperAdminSignup || mode === "invite" || Boolean(inviteToken)) && (
+          <div style={{ marginBottom: 20 }}>
+            <LiquidSegmentedControl
+              layoutId="auth-mode-thumb"
+              ariaLabel="Authentication mode"
+              value={mode}
+              options={modeOptions}
+              onChange={(next) => {
+                setMode(next);
+                setError("");
+              }}
+            />
+          </div>
+        )}
 
         {inviteInfo && mode === "invite" && (
           <div className="auth-invite-banner" role="status">
@@ -191,7 +211,7 @@ export const AuthGate: React.FC<Props> = ({
           </div>
         )}
 
-        <form onSubmit={handleSubmit} className="stack-4" noValidate={false}>
+        <form onSubmit={handleSubmit} className="stack-4">
           {mode === "signup" && (
             <div>
               <label className="field-label" htmlFor={orgId}>
@@ -205,7 +225,7 @@ export const AuthGate: React.FC<Props> = ({
                 enterKeyHint="next"
                 value={orgName}
                 onChange={(e) => setOrgName(e.target.value)}
-                placeholder="Warden Operations"
+                placeholder="Your company name"
                 required
               />
             </div>
@@ -318,6 +338,23 @@ export const AuthGate: React.FC<Props> = ({
                   : "Sign in"}
           </button>
         </form>
+
+        {!allowSuperAdminSignup && mode === "login" && (
+          <div style={{ marginTop: 16, textAlign: "center", fontSize: 12.5 }} className="muted">
+            Have an invite token?{" "}
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm"
+              style={{ padding: "2px 6px", minBlockSize: "auto", fontSize: 12.5, textDecoration: "underline" }}
+              onClick={() => {
+                setMode("invite");
+                setError("");
+              }}
+            >
+              Join with invite
+            </button>
+          </div>
+        )}
       </section>
     </main>
   );

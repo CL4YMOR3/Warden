@@ -16,7 +16,7 @@ export interface ClientBranding {
 
 export const DEFAULT_BRANDING: ClientBranding = {
   app_title: "Warden",
-  org_name: "Bengal Logistics & Estates",
+  org_name: "Warden Operations",
   logo_url: "",
   logo_data_url: "",
   accent_hex: "#0f766e",

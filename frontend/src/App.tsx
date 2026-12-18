@@ -982,7 +982,21 @@ function AppShell() {
         ? "login"
         : undefined;
 
-  if ((apiConnected && authChecked && !liveUser) || showAuthScreen) {
+  if (!authChecked) {
+    return (
+      <main className="auth-shell">
+        <section className="auth-panel" aria-busy="true" aria-live="polite" style={{ textAlign: "center" }}>
+          <div className="auth-brand-badge" style={{ margin: "0 auto 12px" }} aria-hidden="true">
+            <span className="mono" style={{ fontWeight: 600, fontSize: 14 }}>WD</span>
+          </div>
+          <h1 className="auth-title">Warden</h1>
+          <p className="auth-subtitle">Connecting to workspace...</p>
+        </section>
+      </main>
+    );
+  }
+
+  if ((apiConnected && !liveUser) || showAuthScreen) {
     return (
       <AuthGate
         apiConnected={apiConnected}

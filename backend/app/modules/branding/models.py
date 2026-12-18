@@ -12,8 +12,8 @@ class ClientBranding(Base):
     __tablename__ = "client_branding"
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     tenant_key: Mapped[str] = mapped_column(String(40), unique=True, default="default", index=True)
-    app_title: Mapped[str] = mapped_column(String(120), default="LedgerOps")
-    org_name: Mapped[str] = mapped_column(String(120), default="Bengal Logistics & Estates")
+    app_title: Mapped[str] = mapped_column(String(120), default="Warden")
+    org_name: Mapped[str] = mapped_column(String(120), default="Warden Operations")
     logo_url: Mapped[str] = mapped_column(String(500), default="")
     logo_data_url: Mapped[str] = mapped_column(Text, default="")
     accent_hex: Mapped[str] = mapped_column(String(16), default="#0F766E")
