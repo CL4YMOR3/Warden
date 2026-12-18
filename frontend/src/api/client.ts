@@ -1,15 +1,25 @@
 export const API_BASE = import.meta.env.VITE_API_BASE_URL ?? "/api/v1";
 
 const ACCESS_SESSION_KEY = "warden_access_token";
+const HAS_SESSION_KEY = "warden_has_session";
 let inMemoryAccessToken: string | null =
   typeof sessionStorage !== "undefined" ? sessionStorage.getItem(ACCESS_SESSION_KEY) : null;
 
 export const tokenStore = {
   getAccess: () => inMemoryAccessToken,
+  hasSession: () => {
+    if (inMemoryAccessToken) return true;
+    try {
+      return localStorage.getItem(HAS_SESSION_KEY) === "1";
+    } catch {
+      return false;
+    }
+  },
   setAccess: (access: string) => {
     inMemoryAccessToken = access;
     try {
       sessionStorage.setItem(ACCESS_SESSION_KEY, access);
+      localStorage.setItem(HAS_SESSION_KEY, "1");
     } catch {
       /* ignore private mode storage errors */
     }
@@ -21,6 +31,7 @@ export const tokenStore = {
     inMemoryAccessToken = null;
     try {
       sessionStorage.removeItem(ACCESS_SESSION_KEY);
+      localStorage.removeItem(HAS_SESSION_KEY);
     } catch {
       /* ignore */
     }
@@ -120,7 +131,7 @@ export const wardenApi = {
 
   // Sites & Attendance
   listSites: () => apiFetch<any[]>("/attendance/sites"),
-  createSite: (body: { name: string; code: string; latitude: number; longitude: number; geofence_radius_m: number }) =>
+  createSite: (body: { name: string; code: string; latitude: number; longitude: number; radius_meters: number }) =>
     apiFetch<any>("/attendance/sites", { method: "POST", body: JSON.stringify(body) }),
   manualAttendance: (body: Record<string, unknown>) =>
     apiFetch<any>("/attendance/manual", { method: "POST", body: JSON.stringify(body) }),
@@ -150,6 +161,8 @@ export const wardenApi = {
   listShifts: () => apiFetch<any[]>("/shifts/types"),
   createShift: (body: Record<string, unknown>) =>
     apiFetch<any>("/shifts/types", { method: "POST", body: JSON.stringify(body) }),
+  updateShift: (id: string, body: Record<string, unknown>) =>
+    apiFetch<any>(`/shifts/types/${id}`, { method: "PUT", body: JSON.stringify(body) }),
   toggleShift: (id: string) => apiFetch<any>(`/shifts/types/${id}/toggle`, { method: "PATCH" }),
   listLeaves: () => apiFetch<any[]>("/shifts/leaves"),
   createLeave: (body: Record<string, unknown>) =>
@@ -164,13 +177,14 @@ export const wardenApi = {
 
   // Inventory & Site Stock
   listWarehouses: () => apiFetch<any[]>("/inventory/warehouses"),
-  createWarehouse: (body: { code: string; name: string; address?: string }) =>
+  createWarehouse: (body: { code: string; name: string; location?: string; site_id?: string | null }) =>
     apiFetch<any>("/inventory/warehouses", { method: "POST", body: JSON.stringify(body) }),
   listItems: () => apiFetch<any[]>("/inventory/items"),
   createItem: (body: Record<string, unknown>) =>
     apiFetch<any>("/inventory/items", { method: "POST", body: JSON.stringify(body) }),
   updateItem: (id: string, body: Record<string, unknown>) =>
     apiFetch<any>(`/inventory/items/${id}`, { method: "PUT", body: JSON.stringify(body) }),
+  toggleItem: (id: string) => apiFetch<any>(`/inventory/items/${id}/toggle`, { method: "PATCH" }),
   listBalances: () => apiFetch<any[]>("/inventory/balances"),
   listLedger: () => apiFetch<any[]>("/inventory/ledger"),
   postMove: (body: Record<string, unknown>) =>
@@ -184,6 +198,9 @@ export const wardenApi = {
   createWageRule: (body: Record<string, unknown>) =>
     apiFetch<any>("/payroll/rules", { method: "POST", body: JSON.stringify(body) }),
   toggleWageRule: (id: string) => apiFetch<any>(`/payroll/rules/${id}/toggle`, { method: "PATCH" }),
+  listWageProfiles: () => apiFetch<any[]>("/payroll/wage-profiles"),
+  upsertWageProfile: (body: Record<string, unknown>) =>
+    apiFetch<any>("/payroll/wage-profiles", { method: "POST", body: JSON.stringify(body) }),
   listPayrollRuns: () => apiFetch<any[]>("/payroll/runs"),
   lockPayrollRun: (id: string) => apiFetch<any>(`/payroll/runs/${id}/lock`, { method: "POST" }),
 

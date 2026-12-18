@@ -121,7 +121,7 @@ export const SitesPage: React.FC<SitesPageProps> = ({
               }}
             >
               <div className="row-between">
-                <span className="mono tabular muted" style={{ fontSize: 11.5 }}>{s.id}</span>
+                <span className="mono tabular muted" style={{ fontSize: 11.5 }}>{s.code || s.id.slice(0, 8)}</span>
                 <span className={`status-pill ${selected ? "status-ok" : "status-neutral"}`}>
                   {selected ? "Selected" : `${s.radiusM}m pin`}
                 </span>

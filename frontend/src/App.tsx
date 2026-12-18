@@ -54,6 +54,8 @@ import { GuidedTour } from "./components/GuidedTour";
 import { getOfflineQueueCount, registerAutoOfflineSync } from "./utils/offlineQueue";
 
 const PERSIST_KEY = "warden_workspace_state_v1";
+const todayIso = () => new Date().toISOString().slice(0, 10);
+const isUuid = (val: string) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(val);
 
 function loadPersisted<T>(key: string, fallback: T): T {
   try {
@@ -113,6 +115,8 @@ function AppShell() {
   const [runs, setRuns] = useState<PayrollRun[]>(INITIAL_RUNS);
   const [selectedRunId, setSelectedRunId] = useState<string>(INITIAL_RUNS[0].id);
   const [audit, setAudit] = useState<AuditItem[]>([]);
+  const [departments, setDepartments] = useState<{ id: string; code: string; name: string }[]>([]);
+  const [warehouses, setWarehouses] = useState<{ id: string; code: string; name: string; site_id?: string | null }[]>([]);
 
   const [offlineMode, setOfflineMode] = useState(false);
   const [offlineQueueCount, setOfflineQueueCount] = useState(() => getOfflineQueueCount());
@@ -131,63 +135,118 @@ function AppShell() {
 
   // Hydrate workspace state from live Neon PostgreSQL APIs
   const hydrateLiveWorkspace = async (user: LiveAuthUser) => {
-    const [sitesRes, empsRes, shiftsRes, itemsRes, balRes, ledRes, leavesRes, claimsRes, usersRes, invRes, rulesRes] =
-      await Promise.allSettled([
-        wardenApi.listSites(),
-        wardenApi.listEmployees(),
-        wardenApi.listShifts(),
-        wardenApi.listItems(),
-        wardenApi.listBalances(),
-        wardenApi.listLedger(),
-        wardenApi.listLeaves(),
-        wardenApi.listClaims(),
-        wardenApi.listUsers(),
-        wardenApi.listInvites(),
-        wardenApi.listWageRules(),
-      ]);
+    const [
+      sitesRes,
+      whRes,
+      deptRes,
+      empsRes,
+      wpRes,
+      shiftsRes,
+      itemsRes,
+      balRes,
+      ledRes,
+      leavesRes,
+      claimsRes,
+      usersRes,
+      invRes,
+      rulesRes,
+    ] = await Promise.allSettled([
+      wardenApi.listSites(),
+      wardenApi.listWarehouses(),
+      wardenApi.listDepartments(),
+      wardenApi.listEmployees(),
+      wardenApi.listWageProfiles(),
+      wardenApi.listShifts(),
+      wardenApi.listItems(),
+      wardenApi.listBalances(),
+      wardenApi.listLedger(),
+      wardenApi.listLeaves(),
+      wardenApi.listClaims(),
+      wardenApi.listUsers(),
+      wardenApi.listInvites(),
+      wardenApi.listWageRules(),
+    ]);
 
+    const whList: { id: string; code: string; name: string; site_id?: string | null }[] =
+      whRes.status === "fulfilled" && Array.isArray(whRes.value)
+        ? whRes.value.map((w: any) => ({
+            id: String(w.id),
+            code: w.code || "",
+            name: w.name || "",
+            site_id: w.site_id ? String(w.site_id) : null,
+          }))
+        : [];
+    setWarehouses(whList);
+
+    const deptList: { id: string; code: string; name: string }[] =
+      deptRes.status === "fulfilled" && Array.isArray(deptRes.value)
+        ? deptRes.value.map((d: any) => ({ id: String(d.id), code: d.code || "", name: d.name || "" }))
+        : [];
+    setDepartments(deptList);
+    const deptById = new Map(deptList.map((d) => [d.id, d.name]));
+
+    const whToSite = new Map<string, string>();
+    let mappedSites: WorkSite[] = [];
     if (sitesRes.status === "fulfilled" && Array.isArray(sitesRes.value)) {
-      const mappedSites: WorkSite[] = sitesRes.value.map((st: any) => ({
-        id: String(st.id),
-        name: st.name,
-        lat: Number(st.latitude ?? 22.5726),
-        lng: Number(st.longitude ?? 88.3639),
-        radiusM: Number(st.geofence_radius_m ?? 200),
-        active: st.is_active !== false,
-      }));
+      mappedSites = sitesRes.value.map((st: any) => {
+        const sid = String(st.id);
+        const linkedWh =
+          whList.find((w) => w.site_id === sid) ||
+          whList.find((w) => w.code && w.code === st.code) ||
+          whList.find((w) => w.name.toLowerCase() === String(st.name || "").toLowerCase());
+        if (linkedWh) whToSite.set(linkedWh.id, sid);
+        return {
+          id: sid,
+          code: st.code || "",
+          warehouseId: linkedWh?.id,
+          name: st.name,
+          lat: Number(st.latitude ?? 22.5726),
+          lng: Number(st.longitude ?? 88.3639),
+          radiusM: Number(st.radius_meters ?? 200),
+          active: st.is_active !== false,
+        };
+      });
       setSites(mappedSites);
       if (mappedSites[0]) setSelectedSiteId(mappedSites[0].id);
     } else {
       setSites([]);
     }
 
+    const wpMap = new Map<string, any>();
+    if (wpRes.status === "fulfilled" && Array.isArray(wpRes.value)) {
+      wpRes.value.forEach((wp: any) => wpMap.set(String(wp.employee_id), wp));
+    }
+
     if (empsRes.status === "fulfilled" && Array.isArray(empsRes.value)) {
       setEmployees(
-        empsRes.value.map((e: any) => ({
-          id: String(e.id),
-          name: e.full_name,
-          phone: e.phone || "",
-          joinedAt: e.joined_at || "Today",
-          photoDataUrl: e.photo_url || "",
-          aadhaarNo: e.aadhaar_masked || "",
-          panNo: e.pan_masked || "",
-          voterIdNo: e.voter_id_masked || "",
-          dept: e.designation || "Operations",
-          siteId: e.site_id ? String(e.site_id) : "",
-          shift: "Day Shift",
-          payType: "DAILY",
-          rate: 800,
-          otHours: 0,
-          allowances: 0,
-          deductions: 0,
-          faceEnrolled: false,
-          statusToday: "ABSENT",
-          punchTime: null,
-          gps: null,
-          distM: null,
-          isLeft: !e.is_active,
-          leftAt: e.left_at || null,
-        }))
+        empsRes.value.map((e: any) => {
+          const wp = wpMap.get(String(e.id));
+          return {
+            id: String(e.id),
+            name: e.full_name,
+            phone: e.phone || "",
+            joinedAt: e.joined_at || todayIso(),
+            photoDataUrl: e.photo_url || "",
+            aadhaarNo: e.aadhaar_masked || "",
+            panNo: e.pan_masked || "",
+            voterIdNo: e.voter_id_masked || "",
+            dept: e.designation || deptById.get(String(e.department_id)) || "Operations",
+            siteId: e.site_id ? String(e.site_id) : "",
+            shift: "Day Shift",
+            payType: wp?.pay_mode === "MONTHLY" ? "MONTHLY" : "DAILY",
+            rate: Number(wp?.base_rate ?? 800),
+            otHours: 0,
+            allowances: Number(wp?.fixed_allowance ?? 0),
+            deductions: Number(wp?.other_deductions ?? 0),
+            faceEnrolled: false,
+            statusToday: "PENDING",
+            punchTime: null,
+            gps: null,
+            distM: null,
+            isLeft: !e.is_active,
+            leftAt: e.left_at || null,
+          };
+        })
       );
     } else {
       setEmployees([]);
@@ -209,39 +268,43 @@ function AppShell() {
       setShifts([]);
     }
 
-    if (itemsRes.status === "fulfilled" && Array.isArray(itemsRes.value)) {
-      setItems(
-        itemsRes.value.map((it: any) => ({
-          sku: it.sku,
-          name: it.name,
-          group: (it.category || "Consumables") as ItemMaster["group"],
-          baseUnit: it.unit || "pcs",
-          packUnit: it.pack_unit || "box",
-          packFactor: Number(it.pack_factor ?? 1),
-          defaultReorder: Number(it.reorder_level ?? 20),
-          unitCost: Number(it.unit_cost ?? 0),
-          barcode: it.barcode || "",
-          active: it.is_active !== false,
-        }))
-      );
-    } else {
-      setItems([]);
-    }
+    const mappedItems: ItemMaster[] =
+      itemsRes.status === "fulfilled" && Array.isArray(itemsRes.value)
+        ? itemsRes.value.map((it: any) => ({
+            id: String(it.id),
+            sku: it.sku,
+            name: it.name,
+            group: (it.item_group || "Consumables") as ItemMaster["group"],
+            baseUnit: it.uom || "pcs",
+            packUnit: it.pack_uom || "box",
+            packFactor: Number(it.pack_size ?? 1),
+            defaultReorder: Number(it.reorder_level ?? 20),
+            unitCost: Number(it.default_cost ?? 0),
+            barcode: it.barcode || "",
+            active: it.is_active !== false,
+          }))
+        : [];
+    setItems(mappedItems);
+    const itemById = new Map(mappedItems.filter((i) => i.id).map((i) => [i.id!, i]));
 
     if (balRes.status === "fulfilled" && Array.isArray(balRes.value)) {
       setStock(
-        balRes.value.map((b: any) => ({
-          sku: b.sku || String(b.item_id),
-          name: b.item_name || b.sku || "Item",
-          siteId: String(b.warehouse_id),
-          onHand: Number(b.qty_on_hand ?? 0),
-          reorderAt: Number(b.reorder_level ?? 20),
-          unit: b.unit || "pcs",
-          binLocation: "Main",
-          batchNo: "—",
-          expiryDate: null,
-          unitCost: Number(b.unit_cost ?? 0),
-        }))
+        balRes.value.map((b: any) => {
+          const item = itemById.get(String(b.item_id));
+          const resolvedSiteId = whToSite.get(String(b.warehouse_id)) || mappedSites[0]?.id || String(b.warehouse_id);
+          return {
+            sku: b.sku || item?.sku || String(b.item_id),
+            name: b.item_name || item?.name || b.sku || "Item",
+            siteId: resolvedSiteId,
+            onHand: Number(b.qty_on_hand ?? 0),
+            reorderAt: Number(b.reorder_level ?? item?.defaultReorder ?? 20),
+            unit: b.uom || item?.baseUnit || "pcs",
+            binLocation: "Main",
+            batchNo: "—",
+            expiryDate: null,
+            unitCost: Number(item?.unitCost ?? 0),
+          };
+        })
       );
     } else {
       setStock([]);
@@ -249,17 +312,49 @@ function AppShell() {
 
     if (ledRes.status === "fulfilled" && Array.isArray(ledRes.value)) {
       setLedger(
-        ledRes.value.map((l: any) => ({
-          id: String(l.id),
-          time: l.created_at ? new Date(l.created_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "Recent",
-          type: l.move_type === "OUT" ? "OUT" : l.move_type === "TRANSFER" ? "TRANSFER" : "IN",
-          purpose: (l.purpose || "SITE_USE") as LedgerEntry["purpose"],
-          sku: l.sku || String(l.item_id),
-          siteId: String(l.warehouse_id),
-          delta: Number(l.qty_delta ?? 0),
-          balance: Number(l.balance_after ?? 0),
-          note: l.notes || "",
-        }))
+        ledRes.value.map((l: any) => {
+          const item = itemById.get(String(l.item_id));
+          const resolvedSiteId =
+            (l.site_id ? String(l.site_id) : "") ||
+            whToSite.get(String(l.warehouse_id)) ||
+            mappedSites[0]?.id ||
+            String(l.warehouse_id);
+          const mt = String(l.move_type || "");
+          const type: LedgerEntry["type"] =
+            mt === "OUT" || mt === "SITE_USE"
+              ? "OUT"
+              : mt === "TRANSFER_IN" || mt === "TRANSFER_OUT"
+                ? "TRANSFER"
+                : mt === "RECONCILE" || mt === "ADJUSTMENT"
+                  ? "ADJUST"
+                  : mt === "REVERSAL"
+                    ? "REVERSAL"
+                    : "IN";
+          const purpose: LedgerEntry["purpose"] =
+            mt === "SITE_USE" || mt === "OUT"
+              ? "SITE_USE"
+              : mt === "RETURN"
+                ? "RETURN"
+                : mt === "RECONCILE" || mt === "ADJUSTMENT"
+                  ? "RECONCILE"
+                  : mt === "TRANSFER_IN" || mt === "TRANSFER_OUT"
+                    ? "TRANSFER"
+                    : mt === "REVERSAL"
+                      ? "REVERSAL"
+                      : "RECEIPT";
+          return {
+            id: String(l.id),
+            time: l.created_at ? new Date(l.created_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "Recent",
+            type,
+            purpose,
+            sku: item?.sku || String(l.item_id),
+            siteId: resolvedSiteId,
+            delta: Number(l.qty_delta ?? 0),
+            balance: Number(l.qty_delta ?? 0),
+            note: l.reference_no || "",
+            reversed: Boolean(l.reversed_entry_id),
+          };
+        })
       );
     } else {
       setLedger([]);
@@ -289,11 +384,11 @@ function AppShell() {
           id: String(cl.id),
           empId: String(cl.employee_id),
           siteId: cl.site_id ? String(cl.site_id) : "",
-          kind: cl.kind || "EXPENSE",
+          kind: cl.claim_type || "EXPENSE",
           amount: Number(cl.amount ?? 0),
-          note: cl.note || "",
+          note: cl.description || "",
           status: cl.status === "SETTLED" ? "SETTLED" : "APPROVED",
-          date: cl.created_at ? String(cl.created_at).slice(0, 10) : "Today",
+          date: cl.created_at ? String(cl.created_at).slice(0, 10) : todayIso(),
         }))
       );
     } else {
@@ -306,7 +401,7 @@ function AppShell() {
           id: String(u.id),
           name: u.full_name,
           email: u.email,
-          roleId: u.is_superuser ? "role-super-admin" : "role-site-sup",
+          roleId: u.is_superuser ? "role-super-admin" : "role-supervisor",
           team: u.team_name || "Operations",
           managerId: u.manager_id ? String(u.manager_id) : null,
           assignedSites: [],
@@ -320,7 +415,7 @@ function AppShell() {
           id: user.id,
           name: user.full_name,
           email: user.email,
-          roleId: user.is_superuser ? "role-super-admin" : "role-site-sup",
+          roleId: user.is_superuser ? "role-super-admin" : "role-supervisor",
           team: user.team_name || "Executive",
           managerId: null,
           assignedSites: [],
@@ -336,9 +431,9 @@ function AppShell() {
         invRes.value.map((iv: any) => ({
           id: String(iv.id),
           token: iv.token,
-          url: iv.invite_url || `${origin}/invite/${iv.token}`,
+          url: iv.url || `${origin}/invite/${iv.token}`,
           email: iv.email,
-          roleId: "role-site-sup",
+          roleId: "role-supervisor",
           team: iv.team_name || "Operations",
           managerId: iv.manager_id ? String(iv.manager_id) : null,
           assignedSites: [],
@@ -376,15 +471,18 @@ function AppShell() {
       if (boot.needs_super_admin) {
         tokenStore.clear();
         setLiveUser(null);
-      } else {
+      } else if (tokenStore.hasSession()) {
         try {
           const me = await wardenApi.me();
           setLiveUser(me);
           if (me.org_name) setBranding((prev) => ({ ...prev, org_name: me.org_name }));
           hydrateLiveWorkspace(me).catch(() => undefined);
         } catch {
+          tokenStore.clear();
           setLiveUser(null);
         }
+      } else {
+        setLiveUser(null);
       }
     } catch {
       setApiConnected(false);
@@ -478,21 +576,22 @@ function AppShell() {
     siteId: "",
     leaveType: "CASUAL" as LeaveRequest["leaveType"],
     days: "1",
-    fromDate: "16 Dec 2026",
-    toDate: "16 Dec 2026",
-    reason: "Personal work",
+    fromDate: todayIso(),
+    toDate: todayIso(),
+    reason: "",
   });
   const [claimForm, setClaimForm] = useState({
     empId: "",
     siteId: "",
     kind: "EXPENSE" as AdvanceClaim["kind"],
-    amount: "350",
-    note: "Site transport",
+    amount: "",
+    note: "",
   });
   const [transferForm, setTransferForm] = useState({
     sku: "",
+    fromSiteId: "",
     toSiteId: "",
-    qty: "10",
+    qty: "1",
     note: "Inter-site rebalance",
   });
   const [roleForm, setRoleForm] = useState({ name: "", scopeMode: "ASSIGNED" as "ALL" | "ASSIGNED" });
@@ -658,6 +757,41 @@ function AppShell() {
     logAudit(`Marked ${empId} ${status} (${method})`);
   };
 
+  const ensureDepartmentId = async (deptName: string): Promise<string> => {
+    const clean = deptName.trim() || "Operations";
+    const existing = departments.find((d) => d.name.toLowerCase() === clean.toLowerCase());
+    if (existing) return existing.id;
+    const code = `DEP-${clean.replace(/[^A-Za-z]/g, "").slice(0, 4).toUpperCase() || "OPS"}-${Math.floor(10 + Math.random() * 89)}`;
+    const created = await wardenApi.createDepartment({ code, name: clean });
+    const mapped = { id: String(created.id), code: created.code, name: created.name };
+    setDepartments((prev) => [...prev, mapped]);
+    return mapped.id;
+  };
+
+  const ensureWarehouseForSite = async (siteId: string): Promise<string | null> => {
+    const site = sites.find((s) => s.id === siteId);
+    if (site?.warehouseId && isUuid(site.warehouseId)) return site.warehouseId;
+    const bySite = warehouses.find((w) => w.site_id === siteId);
+    if (bySite && isUuid(bySite.id)) return bySite.id;
+    if (site && site.code) {
+      const byCode = warehouses.find((w) => w.code === site.code);
+      if (byCode && isUuid(byCode.id)) return byCode.id;
+    }
+    const name = site?.name || "Main Store";
+    const code = site?.code || `WH-${name.replace(/[^A-Za-z]/g, "").slice(0, 3).toUpperCase() || "STR"}-${Math.floor(10 + Math.random() * 89)}`;
+    const created = await wardenApi.createWarehouse({
+      code,
+      name,
+      site_id: isUuid(siteId) ? siteId : null,
+    });
+    const whId = String(created.id);
+    setWarehouses((prev) => [...prev, { id: whId, code, name, site_id: isUuid(siteId) ? siteId : null }]);
+    if (site) {
+      setSites((prev) => prev.map((s) => (s.id === siteId ? { ...s, warehouseId: whId } : s)));
+    }
+    return whId;
+  };
+
   const handleSaveSite = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!siteForm.name.trim()) return;
@@ -667,17 +801,22 @@ function AppShell() {
     const radiusM = Number(siteForm.radiusM) || 200;
     const code = `WH-${siteName.replace(/[^A-Za-z]/g, "").slice(0, 3).toUpperCase() || "NEW"}-${Math.floor(10 + Math.random() * 89)}`;
     let id = code;
+    let warehouseId: string | undefined;
     if (apiConnected) {
       try {
-        const res = await wardenApi.createSite({ name: siteName, code, latitude: lat, longitude: lng, geofence_radius_m: radiusM });
+        const res = await wardenApi.createSite({ name: siteName, code, latitude: lat, longitude: lng, radius_meters: radiusM });
         id = String(res.id);
-        await wardenApi.createWarehouse({ code, name: siteName }).catch(() => undefined);
+        const wh = await wardenApi.createWarehouse({ code, name: siteName, site_id: id }).catch(() => null);
+        if (wh?.id) {
+          warehouseId = String(wh.id);
+          setWarehouses((prev) => [...prev, { id: warehouseId!, code, name: siteName, site_id: id }]);
+        }
       } catch (err) {
         pushToast(err instanceof Error ? err.message : "Failed to save site to Neon");
         return;
       }
     }
-    const newSite: WorkSite = { id, name: siteName, lat, lng, radiusM, active: true };
+    const newSite: WorkSite = { id, code, warehouseId, name: siteName, lat, lng, radiusM, active: true };
     setSites((prev) => [...prev, newSite]);
     setSelectedSiteId(id);
     closeModal();
@@ -712,29 +851,71 @@ function AppShell() {
     } else {
       setEmpForm({
         name: "",
-        phone: "+91 98300 00000",
-        joinedAt: "16 Dec 2026",
+        phone: "",
+        joinedAt: todayIso(),
         photoDataUrl: "",
         aadhaarNo: "",
         panNo: "",
         voterIdNo: "",
-        dept: "Dispatch",
-        siteId: defaultSiteId,
-        shift: shifts[0] ? `${shifts[0].name} (${shifts[0].startTime})` : "Morning (06:00)",
+        dept: "Operations",
+        siteId: defaultSiteId || visibleSites[0]?.id || "",
+        shift: shifts[0] ? `${shifts[0].name} (${shifts[0].startTime})` : "Day Shift",
         payType: "DAILY",
-        rate: "820",
+        rate: "800",
         otHours: "0",
-        allowances: "800",
-        deductions: "200",
+        allowances: "0",
+        deductions: "0",
       });
     }
     setActiveModal("employee");
   };
 
-  const handleSaveEmployee = (e: React.FormEvent) => {
+  const handleSaveEmployee = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!empForm.name.trim()) return;
+    const deptName = empForm.dept.trim() || "Operations";
+    const resolvedSiteId = empForm.siteId || visibleSites[0]?.id || "";
+    const joinedIso = /^\d{4}-\d{2}-\d{2}$/.test(empForm.joinedAt.trim()) ? empForm.joinedAt.trim() : todayIso();
+    const rateNum = Number(empForm.rate) || 0;
+    const allowanceNum = Number(empForm.allowances) || 0;
+    const deductionNum = Number(empForm.deductions) || 0;
+
     if (editingEmpId) {
+      let updated: Partial<EmployeeItem> = {};
+      if (apiConnected && isUuid(editingEmpId)) {
+        try {
+          const departmentId = await ensureDepartmentId(deptName);
+          const payload: Record<string, unknown> = {
+            full_name: empForm.name.trim(),
+            phone: empForm.phone.trim(),
+            joined_at: joinedIso,
+            department_id: departmentId,
+            site_id: isUuid(resolvedSiteId) ? resolvedSiteId : null,
+            designation: deptName,
+          };
+          if (empForm.aadhaarNo.trim() && !empForm.aadhaarNo.includes("•")) payload.aadhaar_no = empForm.aadhaarNo.trim();
+          if (empForm.panNo.trim() && !empForm.panNo.includes("•")) payload.pan_no = empForm.panNo.trim().toUpperCase();
+          if (empForm.voterIdNo.trim() && !empForm.voterIdNo.includes("•")) payload.voter_id_no = empForm.voterIdNo.trim().toUpperCase();
+          const res = await wardenApi.updateEmployee(editingEmpId, payload);
+          await wardenApi
+            .upsertWageProfile({
+              employee_id: editingEmpId,
+              pay_mode: empForm.payType,
+              base_rate: rateNum,
+              fixed_allowance: allowanceNum,
+              other_deductions: deductionNum,
+            })
+            .catch(() => undefined);
+          updated = {
+            aadhaarNo: res.aadhaar_masked || empForm.aadhaarNo.trim(),
+            panNo: res.pan_masked || empForm.panNo.trim().toUpperCase(),
+            voterIdNo: res.voter_id_masked || empForm.voterIdNo.trim().toUpperCase(),
+          };
+        } catch (err) {
+          pushToast(err instanceof Error ? err.message : "Failed to update employee in Neon");
+          return;
+        }
+      }
       setEmployees((prev) =>
         prev.map((emp) =>
           emp.id === editingEmpId
@@ -742,19 +923,19 @@ function AppShell() {
                 ...emp,
                 name: empForm.name.trim(),
                 phone: empForm.phone.trim(),
-                joinedAt: empForm.joinedAt.trim(),
+                joinedAt: joinedIso,
                 photoDataUrl: empForm.photoDataUrl,
-                aadhaarNo: empForm.aadhaarNo.trim(),
-                panNo: empForm.panNo.trim().toUpperCase(),
-                voterIdNo: empForm.voterIdNo.trim().toUpperCase(),
-                dept: empForm.dept.trim(),
-                siteId: empForm.siteId,
+                aadhaarNo: updated.aadhaarNo ?? empForm.aadhaarNo.trim(),
+                panNo: updated.panNo ?? empForm.panNo.trim().toUpperCase(),
+                voterIdNo: updated.voterIdNo ?? empForm.voterIdNo.trim().toUpperCase(),
+                dept: deptName,
+                siteId: resolvedSiteId,
                 shift: empForm.shift,
                 payType: empForm.payType,
-                rate: Number(empForm.rate) || 0,
+                rate: rateNum,
                 otHours: Number(empForm.otHours) || 0,
-                allowances: Number(empForm.allowances) || 0,
-                deductions: Number(empForm.deductions) || 0,
+                allowances: allowanceNum,
+                deductions: deductionNum,
               }
             : emp
         )
@@ -762,39 +943,75 @@ function AppShell() {
       pushToast(`Updated ${empForm.name}`);
       logAudit(`Updated employee ${editingEmpId}`);
     } else {
-      const newId = `EMP-${101 + employees.length}`;
+      let newId = `EMP-${101 + employees.length}`;
+      let aadhaarDisplay = empForm.aadhaarNo.trim();
+      let panDisplay = empForm.panNo.trim().toUpperCase();
+      let voterDisplay = empForm.voterIdNo.trim().toUpperCase();
+      if (apiConnected) {
+        try {
+          const departmentId = await ensureDepartmentId(deptName);
+          const empCode = `EMP-${Date.now().toString().slice(-5)}`;
+          const res = await wardenApi.createEmployee({
+            employee_code: empCode,
+            full_name: empForm.name.trim(),
+            phone: empForm.phone.trim(),
+            joined_at: joinedIso,
+            aadhaar_no: empForm.aadhaarNo.trim(),
+            pan_no: empForm.panNo.trim().toUpperCase(),
+            voter_id_no: empForm.voterIdNo.trim().toUpperCase(),
+            department_id: departmentId,
+            site_id: isUuid(resolvedSiteId) ? resolvedSiteId : null,
+            designation: deptName,
+          });
+          newId = String(res.id);
+          aadhaarDisplay = res.aadhaar_masked || aadhaarDisplay;
+          panDisplay = res.pan_masked || panDisplay;
+          voterDisplay = res.voter_id_masked || voterDisplay;
+          await wardenApi
+            .upsertWageProfile({
+              employee_id: newId,
+              pay_mode: empForm.payType,
+              base_rate: rateNum,
+              fixed_allowance: allowanceNum,
+              other_deductions: deductionNum,
+            })
+            .catch(() => undefined);
+        } catch (err) {
+          pushToast(err instanceof Error ? err.message : "Failed to save employee to Neon");
+          return;
+        }
+      }
       const created: EmployeeItem = {
         id: newId,
         name: empForm.name.trim(),
-        phone: empForm.phone.trim() || "+91 98300 00000",
-        joinedAt: empForm.joinedAt.trim() || "16 Dec 2026",
+        phone: empForm.phone.trim(),
+        joinedAt: joinedIso,
         photoDataUrl: empForm.photoDataUrl,
-        aadhaarNo: empForm.aadhaarNo.trim(),
-        panNo: empForm.panNo.trim().toUpperCase(),
-        voterIdNo: empForm.voterIdNo.trim().toUpperCase(),
-        dept: empForm.dept.trim(),
-        siteId: empForm.siteId,
+        aadhaarNo: aadhaarDisplay,
+        panNo: panDisplay,
+        voterIdNo: voterDisplay,
+        dept: deptName,
+        siteId: resolvedSiteId,
         shift: empForm.shift,
         payType: empForm.payType,
-        rate: Number(empForm.rate) || 0,
+        rate: rateNum,
         faceEnrolled: false,
         statusToday: "PENDING",
         punchTime: null,
         gps: null,
         distM: null,
         otHours: Number(empForm.otHours) || 0,
-        allowances: Number(empForm.allowances) || 0,
-        deductions: Number(empForm.deductions) || 0,
+        allowances: allowanceNum,
+        deductions: deductionNum,
         isLeft: false,
         leftAt: null,
       };
       setEmployees((prev) => [created, ...prev]);
-      pushToast(`Added ${created.name} (${newId})`);
+      pushToast(`Added ${created.name}`);
       logAudit(`Added employee ${created.name}`);
     }
-    setActiveModal(null);
+    closeModal();
   };
-
 
   const handleOpenShiftModal = (shiftId: string | null) => {
     setEditingShiftId(shiftId);
@@ -815,10 +1032,26 @@ function AppShell() {
     setActiveModal("shift");
   };
 
-  const handleSaveShift = (e: React.FormEvent) => {
+  const handleSaveShift = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!shiftForm.name.trim()) return;
+    const graceMinutes = Math.max(0, Number(shiftForm.graceMin) || 0);
+    const dailyAllowance = Math.max(0, Number(shiftForm.allowance) || 0);
     if (editingShiftId) {
+      if (apiConnected && isUuid(editingShiftId)) {
+        try {
+          await wardenApi.updateShift(editingShiftId, {
+            name: shiftForm.name.trim(),
+            start_time: shiftForm.startTime,
+            end_time: shiftForm.endTime,
+            grace_minutes: graceMinutes,
+            daily_allowance: dailyAllowance,
+          });
+        } catch (err) {
+          pushToast(err instanceof Error ? err.message : "Failed to update shift in Neon");
+          return;
+        }
+      }
       setShifts((prev) =>
         prev.map((s) =>
           s.id === editingShiftId
@@ -827,58 +1060,95 @@ function AppShell() {
                 name: shiftForm.name.trim(),
                 startTime: shiftForm.startTime,
                 endTime: shiftForm.endTime,
-                graceMin: Math.max(0, Number(shiftForm.graceMin) || 0),
-                allowance: Math.max(0, Number(shiftForm.allowance) || 0),
+                graceMin: graceMinutes,
+                allowance: dailyAllowance,
               }
             : s
         )
       );
       pushToast(`Updated shift ${shiftForm.name}`);
     } else {
+      let id = `SHF-${Date.now().toString().slice(-3)}`;
+      if (apiConnected) {
+        try {
+          const res = await wardenApi.createShift({
+            name: shiftForm.name.trim(),
+            start_time: shiftForm.startTime,
+            end_time: shiftForm.endTime,
+            grace_minutes: graceMinutes,
+            daily_allowance: dailyAllowance,
+            is_active: true,
+          });
+          id = String(res.id);
+        } catch (err) {
+          pushToast(err instanceof Error ? err.message : "Failed to create shift in Neon");
+          return;
+        }
+      }
       const created: ShiftDef = {
-        id: `SHF-${Date.now().toString().slice(-3)}`,
+        id,
         name: shiftForm.name.trim(),
         startTime: shiftForm.startTime,
         endTime: shiftForm.endTime,
-        graceMin: Math.max(0, Number(shiftForm.graceMin) || 0),
-        allowance: Math.max(0, Number(shiftForm.allowance) || 0),
+        graceMin: graceMinutes,
+        allowance: dailyAllowance,
         active: true,
       };
       setShifts((prev) => [...prev, created]);
       pushToast(`Created shift ${created.name}`);
     }
-    setActiveModal(null);
+    closeModal();
   };
 
-  const handleSaveRule = (e: React.FormEvent) => {
+  const handleSaveRule = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!ruleForm.name.trim()) return;
+    let id = `rule-${Date.now()}`;
+    const value = Number(ruleForm.value) || 0;
+    if (apiConnected) {
+      try {
+        const res = await wardenApi.createWageRule({
+          name: ruleForm.name.trim(),
+          rule_type: ruleForm.ruleType,
+          calc_mode: ruleForm.calcMode,
+          value,
+          is_active: true,
+        });
+        id = String(res.id);
+      } catch (err) {
+        pushToast(err instanceof Error ? err.message : "Failed to create wage rule in Neon");
+        return;
+      }
+    }
     const created: WageRule = {
-      id: `rule-${Date.now()}`,
+      id,
       name: ruleForm.name.trim(),
       ruleType: ruleForm.ruleType,
       calcMode: ruleForm.calcMode,
-      value: Number(ruleForm.value) || 0,
+      value,
       active: true,
     };
     setWageRules((prev) => [...prev, created]);
-    setActiveModal(null);
+    closeModal();
     setRuleForm({ name: "", ruleType: "BONUS", calcMode: "FIXED", value: "500" });
     pushToast(`Added wage rule "${created.name}"`);
     logAudit(`Created wage rule ${created.name}`);
   };
 
-  const handleSaveStockMove = (e: React.FormEvent) => {
+  const handleSaveStockMove = async (e: React.FormEvent) => {
     e.preventDefault();
     const qty = Math.max(1, Number(stockForm.qty) || 0);
-    const found = stock.find((s) => s.sku === stockForm.sku);
+    const master = items.find((it) => it.sku === stockForm.sku);
+    const found = stock.find((s) => s.sku === stockForm.sku && (!selectedSiteId || s.siteId === selectedSiteId)) || stock.find((s) => s.sku === stockForm.sku);
     let createdNewStock = false;
     let resolvedItem: StockItem;
     if (found) {
       resolvedItem = found;
     } else {
-      const master = items.find((it) => it.sku === stockForm.sku);
-      if (!master) return;
+      if (!master) {
+        pushToast("Select a valid SKU first");
+        return;
+      }
       resolvedItem = {
         sku: master.sku,
         name: master.name,
@@ -888,7 +1158,7 @@ function AppShell() {
         unit: master.baseUnit,
         binLocation: "Main",
         batchNo: "—",
-        expiryDate: "—",
+        expiryDate: null,
         unitCost: master.unitCost,
       };
       createdNewStock = true;
@@ -897,6 +1167,41 @@ function AppShell() {
     const delta = isOut ? -qty : qty;
     const nextBal = Math.max(0, resolvedItem.onHand + delta);
     const entryType: LedgerEntry["type"] = isOut ? "OUT" : "IN";
+    let entryId = `LDG-${9085 + ledger.length}`;
+
+    if (apiConnected) {
+      if (!master?.id || !isUuid(master.id)) {
+        pushToast("Item is not synced with Neon yet");
+        return;
+      }
+      const targetSiteId = resolvedItem.siteId !== "UNASSIGNED" ? resolvedItem.siteId : visibleSites[0]?.id || "";
+      if (!targetSiteId) {
+        pushToast("Create a site before posting stock movements");
+        return;
+      }
+      try {
+        const warehouseId = await ensureWarehouseForSite(targetSiteId);
+        if (!warehouseId) {
+          pushToast("No warehouse linked to this site");
+          return;
+        }
+        const res = await wardenApi.postMove({
+          warehouse_id: warehouseId,
+          site_id: isUuid(targetSiteId) ? targetSiteId : null,
+          item_id: master.id,
+          move_type: stockForm.purpose,
+          qty,
+          unit_cost: resolvedItem.unitCost,
+          reference_no: stockForm.note || "Site stock move",
+        });
+        entryId = String(res.id);
+        resolvedItem = { ...resolvedItem, siteId: targetSiteId };
+      } catch (err) {
+        pushToast(err instanceof Error ? err.message : "Failed to post stock movement");
+        return;
+      }
+    }
+
     setStock((prev) =>
       createdNewStock
         ? [...prev, { ...resolvedItem, onHand: nextBal }]
@@ -904,7 +1209,7 @@ function AppShell() {
     );
     setLedger((prev) => [
       {
-        id: `LDG-${9085 + prev.length}`,
+        id: entryId,
         time: "Just now",
         type: entryType,
         purpose: stockForm.purpose,
@@ -954,11 +1259,12 @@ function AppShell() {
     setActiveModal("item");
   };
 
-  const handleSaveItem = (e: React.FormEvent) => {
+  const handleSaveItem = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!itemForm.sku.trim() || !itemForm.name.trim()) return;
+    const sku = itemForm.sku.trim().toUpperCase();
     const payload: ItemMaster = {
-      sku: itemForm.sku.trim().toUpperCase(),
+      sku,
       name: itemForm.name.trim(),
       group: itemForm.group,
       baseUnit: itemForm.baseUnit.trim() || "pcs",
@@ -970,6 +1276,24 @@ function AppShell() {
       active: true,
     };
     if (editingItemSku) {
+      const existing = items.find((x) => x.sku === editingItemSku);
+      if (apiConnected && existing?.id && isUuid(existing.id)) {
+        try {
+          await wardenApi.updateItem(existing.id, {
+            name: payload.name,
+            item_group: payload.group,
+            barcode: payload.barcode,
+            uom: payload.baseUnit,
+            pack_uom: payload.packUnit,
+            pack_size: payload.packFactor,
+            default_cost: payload.unitCost,
+            reorder_level: payload.defaultReorder,
+          });
+        } catch (err) {
+          pushToast(err instanceof Error ? err.message : "Failed to update SKU in Neon");
+          return;
+        }
+      }
       setItems((prev) => prev.map((x) => (x.sku === editingItemSku ? { ...x, ...payload } : x)));
       setStock((prev) =>
         prev.map((s) =>
@@ -980,13 +1304,36 @@ function AppShell() {
       );
       pushToast(`Updated item ${payload.sku}`);
     } else {
-      setItems((prev) => [payload, ...prev]);
-      if (visibleSites[0]) {
+      let itemId: string | undefined;
+      if (apiConnected) {
+        try {
+          const res = await wardenApi.createItem({
+            sku: payload.sku,
+            name: payload.name,
+            item_group: payload.group,
+            barcode: payload.barcode,
+            uom: payload.baseUnit,
+            pack_uom: payload.packUnit,
+            pack_size: payload.packFactor,
+            default_cost: payload.unitCost,
+            reorder_level: payload.defaultReorder,
+            is_active: true,
+          });
+          itemId = String(res.id);
+        } catch (err) {
+          pushToast(err instanceof Error ? err.message : "Failed to save SKU to Neon");
+          return;
+        }
+      }
+      const savedItem: ItemMaster = { ...payload, id: itemId };
+      setItems((prev) => [savedItem, ...prev]);
+      const defaultSite = visibleSites.find((s) => s.id === selectedSiteId) || visibleSites[0];
+      if (defaultSite) {
         setStock((prev) => [
           {
             sku: payload.sku,
             name: payload.name,
-            siteId: visibleSites[0].id,
+            siteId: defaultSite.id,
             binLocation: "Store > New",
             batchNo: "B-2612",
             expiryDate: null,
@@ -1000,19 +1347,57 @@ function AppShell() {
       }
       pushToast(`Created item ${payload.sku}`);
     }
-    setActiveModal(null);
+    closeModal();
   };
 
-  const handleSaveReconcile = (e: React.FormEvent) => {
+  const handleSaveReconcile = async (e: React.FormEvent) => {
     e.preventDefault();
-    const row = stock.find((s) => s.sku === reconcileForm.sku && s.siteId === reconcileForm.siteId);
-    if (!row) return;
+    const row =
+      stock.find((s) => s.sku === reconcileForm.sku && s.siteId === reconcileForm.siteId) ||
+      visibleStock[0];
+    if (!row) {
+      pushToast("No stock row selected to reconcile");
+      return;
+    }
     const counted = Math.max(0, Number(reconcileForm.countedQty) || 0);
     const delta = counted - row.onHand;
+    if (delta === 0) {
+      closeModal();
+      pushToast(`${row.sku} already matches counted quantity (${counted})`);
+      return;
+    }
+    let entryId = `LDG-${9085 + ledger.length}`;
+    if (apiConnected) {
+      const master = items.find((it) => it.sku === row.sku);
+      if (!master?.id || !isUuid(master.id)) {
+        pushToast("Item is not synced with Neon yet");
+        return;
+      }
+      try {
+        const warehouseId = await ensureWarehouseForSite(row.siteId);
+        if (!warehouseId) {
+          pushToast("No warehouse linked to this site");
+          return;
+        }
+        const res = await wardenApi.postMove({
+          warehouse_id: warehouseId,
+          site_id: isUuid(row.siteId) ? row.siteId : null,
+          item_id: master.id,
+          move_type: "RECONCILE",
+          qty: delta,
+          unit_cost: row.unitCost,
+          reference_no: reconcileForm.note || "Physical stock count",
+        });
+        entryId = String(res.id);
+      } catch (err) {
+        pushToast(err instanceof Error ? err.message : "Failed to post reconciliation");
+        return;
+      }
+    }
     setStock((prev) => prev.map((s) => (s.sku === row.sku && s.siteId === row.siteId ? { ...s, onHand: counted } : s)));
     setLedger((prev) => [
       {
-        id: `LDG-${9085 + prev.length}`,
+        id: entryId,
         time: "Just now",
         type: "ADJUST",
         purpose: "RECONCILE",
@@ -1024,21 +1409,31 @@ function AppShell() {
       },
       ...prev,
     ]);
-    setActiveModal(null);
+    closeModal();
     pushToast(`Reconciled ${row.sku} to ${counted} ${row.unit}`);
     logAudit(`Reconciled ${row.sku} (${delta >= 0 ? "+" : ""}${delta})`);
   };
 
-  const handleReverseLedger = (entryId: string) => {
+  const handleReverseLedger = async (entryId: string) => {
     const orig = ledger.find((l) => l.id === entryId);
     if (!orig || orig.reversed) return;
+    let revId = `LDG-${9085 + ledger.length}`;
+    if (apiConnected && isUuid(entryId)) {
+      try {
+        const res = await wardenApi.reverseMove(entryId);
+        revId = String(res.id);
+      } catch (err) {
+        pushToast(err instanceof Error ? err.message : "Failed to reverse ledger entry");
+        return;
+      }
+    }
     const revDelta = -orig.delta;
     const st = stock.find((s) => s.sku === orig.sku && s.siteId === orig.siteId);
     const nextBal = Math.max(0, (st?.onHand ?? orig.balance) + revDelta);
     setStock((prev) => prev.map((s) => (s.sku === orig.sku && s.siteId === orig.siteId ? { ...s, onHand: nextBal } : s)));
     setLedger((prev) => [
       {
-        id: `LDG-${9085 + prev.length}`,
+        id: revId,
         time: "Just now",
         type: "REVERSAL",
         purpose: "REVERSAL",
@@ -1054,66 +1449,174 @@ function AppShell() {
     logAudit(`Reversed ledger ${orig.id}`);
   };
 
-  const handleSaveLeave = (e: React.FormEvent) => {
+  const handleSaveLeave = async (e: React.FormEvent) => {
     e.preventDefault();
+    const empId = leaveForm.empId || visibleEmployees[0]?.id || "";
+    const siteId = leaveForm.siteId || selectedSiteId || "";
+    if (!empId) {
+      pushToast("Add an employee before recording leave");
+      return;
+    }
+    const days = Math.max(0.5, Number(leaveForm.days) || 1);
+    const startIso = /^\d{4}-\d{2}-\d{2}$/.test(leaveForm.fromDate) ? leaveForm.fromDate : todayIso();
+    const endIso = /^\d{4}-\d{2}-\d{2}$/.test(leaveForm.toDate) ? leaveForm.toDate : startIso;
+    let id = `LV-${302 + leaves.length}`;
+    let status: LeaveRequest["status"] = "PENDING";
+    if (apiConnected && isUuid(empId)) {
+      try {
+        const res = await wardenApi.createLeave({
+          employee_id: empId,
+          site_id: isUuid(siteId) ? siteId : null,
+          leave_type: leaveForm.leaveType,
+          start_date: startIso,
+          end_date: endIso,
+          days,
+          reason: leaveForm.reason || "Leave request",
+        });
+        id = String(res.id);
+        status = (res.status as LeaveRequest["status"]) || "PENDING";
+      } catch (err) {
+        pushToast(err instanceof Error ? err.message : "Failed to save leave");
+        return;
+      }
+    }
     const newLeave: LeaveRequest = {
-      id: `LV-${302 + leaves.length}`,
-      empId: leaveForm.empId,
-      siteId: leaveForm.siteId,
+      id,
+      empId,
+      siteId,
       leaveType: leaveForm.leaveType,
-      days: Math.max(0.5, Number(leaveForm.days) || 1),
-      fromDate: leaveForm.fromDate,
-      toDate: leaveForm.toDate,
+      days,
+      fromDate: startIso,
+      toDate: endIso,
       reason: leaveForm.reason || "Leave request",
-      status: "APPROVED",
+      status,
     };
     setLeaves((prev) => [newLeave, ...prev]);
-    setActiveModal(null);
-    pushToast(`Recorded ${newLeave.leaveType} leave for ${newLeave.empId}`);
+    closeModal();
+    pushToast(`Recorded ${newLeave.leaveType} leave`);
     logAudit(`Added ${newLeave.leaveType} leave for ${newLeave.empId}`);
   };
 
-  const handleSaveClaim = (e: React.FormEvent) => {
+  const handleSaveClaim = async (e: React.FormEvent) => {
     e.preventDefault();
+    const empId = claimForm.empId || visibleEmployees[0]?.id || "";
+    const siteId = claimForm.siteId || selectedSiteId || "";
+    if (!empId) {
+      pushToast("Add an employee before recording a claim");
+      return;
+    }
+    const amount = Math.max(1, Number(claimForm.amount) || 0);
+    let id = `AC-${203 + advances.length}`;
+    if (apiConnected && isUuid(empId)) {
+      try {
+        const res = await wardenApi.createClaim({
+          employee_id: empId,
+          site_id: isUuid(siteId) ? siteId : null,
+          claim_type: claimForm.kind,
+          amount,
+          description: claimForm.note || claimForm.kind,
+        });
+        id = String(res.id);
+      } catch (err) {
+        pushToast(err instanceof Error ? err.message : "Failed to save claim");
+        return;
+      }
+    }
     const newClaim: AdvanceClaim = {
-      id: `AC-${203 + advances.length}`,
-      empId: claimForm.empId,
-      siteId: claimForm.siteId,
+      id,
+      empId,
+      siteId,
       kind: claimForm.kind,
-      amount: Math.max(1, Number(claimForm.amount) || 0),
+      amount,
       note: claimForm.note || claimForm.kind,
-      date: "16 Dec 2026",
+      date: todayIso(),
       status: "APPROVED",
     };
     setAdvances((prev) => [newClaim, ...prev]);
-    setActiveModal(null);
+    closeModal();
     pushToast(`Added ${newClaim.kind} (${formatMoney(newClaim.amount)})`);
     logAudit(`Recorded ${newClaim.kind} for ${newClaim.empId}`);
   };
 
-  const handleSaveTransfer = (e: React.FormEvent) => {
+  const handleSaveTransfer = async (e: React.FormEvent) => {
     e.preventDefault();
     const qty = Math.max(1, Number(transferForm.qty) || 0);
-    const src = stock.find((s) => s.sku === transferForm.sku);
-    if (!src) return;
-    const nextBal = Math.max(0, src.onHand - qty);
-    setStock((prev) => prev.map((s) => (s.sku === src.sku ? { ...s, onHand: nextBal } : s)));
+    const src =
+      stock.find((s) => s.sku === transferForm.sku && (!transferForm.fromSiteId || s.siteId === transferForm.fromSiteId)) ||
+      stock.find((s) => s.sku === transferForm.sku) ||
+      visibleStock[0];
+    if (!src) {
+      pushToast("No source stock available to transfer");
+      return;
+    }
+    const destSiteId = transferForm.toSiteId || sites.find((s) => s.id !== src.siteId)?.id || "";
+    if (!destSiteId || destSiteId === src.siteId) {
+      pushToast("Choose a different destination site");
+      return;
+    }
+    let outId = `LDG-${9085 + ledger.length}`;
+    if (apiConnected) {
+      const master = items.find((it) => it.sku === src.sku);
+      if (!master?.id || !isUuid(master.id)) {
+        pushToast("Item is not synced with Neon yet");
+        return;
+      }
+      try {
+        const fromWh = await ensureWarehouseForSite(src.siteId);
+        const toWh = await ensureWarehouseForSite(destSiteId);
+        if (!fromWh || !toWh || fromWh === toWh) {
+          pushToast("Source and destination sites must map to distinct warehouses");
+          return;
+        }
+        const entries = await wardenApi.postTransfer({
+          from_warehouse_id: fromWh,
+          to_warehouse_id: toWh,
+          item_id: master.id,
+          qty,
+          reference_no: transferForm.note || "Inter-site transfer",
+        });
+        if (entries?.[0]?.id) outId = String(entries[0].id);
+      } catch (err) {
+        pushToast(err instanceof Error ? err.message : "Transfer failed");
+        return;
+      }
+    }
+    const nextSrcBal = Math.max(0, src.onHand - qty);
+    const existingDest = stock.find((s) => s.sku === src.sku && s.siteId === destSiteId);
+    const nextDestBal = (existingDest?.onHand ?? 0) + qty;
+    setStock((prev) => {
+      const updated = prev.map((s) =>
+        s.sku === src.sku && s.siteId === src.siteId
+          ? { ...s, onHand: nextSrcBal }
+          : s.sku === src.sku && s.siteId === destSiteId
+            ? { ...s, onHand: nextDestBal }
+            : s
+      );
+      if (!existingDest) {
+        updated.push({
+          ...src,
+          siteId: destSiteId,
+          onHand: nextDestBal,
+        });
+      }
+      return updated;
+    });
     setLedger((prev) => [
       {
-        id: `LDG-${9085 + prev.length}`,
+        id: outId,
         time: "Just now",
         type: "TRANSFER",
         purpose: "TRANSFER",
         sku: src.sku,
-        siteId: transferForm.toSiteId,
+        siteId: destSiteId,
         delta: qty,
-        balance: nextBal,
+        balance: nextDestBal,
         note: `From ${src.siteId}: ${transferForm.note}`,
       },
       ...prev,
     ]);
-    setActiveModal(null);
-    pushToast(`Transferred ${qty} × ${src.sku} to ${transferForm.toSiteId}`);
+    closeModal();
+    pushToast(`Transferred ${qty} × ${src.sku}`);
     logAudit(`Transferred ${qty} × ${src.sku} → ${transferForm.toSiteId}`);
   };
 
@@ -1468,21 +1971,45 @@ function AppShell() {
                 <button
                   type="button"
                   className="btn btn-secondary glass-interactive"
-                  onClick={() => setActiveModal("reconcile")}
+                  onClick={() => {
+                    const first = visibleStock[0];
+                    setReconcileForm({
+                      sku: first?.sku || "",
+                      siteId: first?.siteId || "",
+                      countedQty: String(first?.onHand ?? 0),
+                      note: "Physical bin count",
+                    });
+                    setActiveModal("reconcile");
+                  }}
                 >
                   Reconcile
                 </button>
                 <button
                   type="button"
                   className="btn btn-secondary glass-interactive"
-                  onClick={() => setActiveModal("transfer")}
+                  onClick={() => {
+                    const first = visibleStock[0];
+                    const dest = sites.find((s) => s.id !== first?.siteId) || sites[0];
+                    setTransferForm({
+                      sku: first?.sku || "",
+                      fromSiteId: first?.siteId || "",
+                      toSiteId: dest?.id || "",
+                      qty: "1",
+                      note: "Inter-site rebalance",
+                    });
+                    setActiveModal("transfer");
+                  }}
                 >
                   <ArrowsLeftRight size={15} /> Transfer
                 </button>
                 <button
                   type="button"
                   className="btn btn-primary glass-interactive"
-                  onClick={() => setActiveModal("stock")}
+                  onClick={() => {
+                    const firstSku = items.find((it) => it.active)?.sku || "";
+                    setStockForm((p) => ({ ...p, sku: p.sku || firstSku, qty: p.qty || "1" }));
+                    setActiveModal("stock");
+                  }}
                 >
                   <Plus size={15} weight="bold" /> Issue / Move
                 </button>
@@ -1615,22 +2142,29 @@ function AppShell() {
                 );
                 pushToast(`Enrolled 128-D face descriptor for ${empId}`);
               }}
-              onOffboardEmployee={(empId) => {
+              onOffboardEmployee={async (empId) => {
+                const leftDate = todayIso();
+                if (apiConnected && isUuid(empId)) {
+                  await wardenApi.offboardEmployee(empId, { left_at: leftDate, exit_reason: "Resigned" }).catch(() => undefined);
+                }
                 setEmployees((prev) =>
                   prev.map((e) =>
-                    e.id === empId ? { ...e, isLeft: true, leftAt: "16 Dec 2026" } : e
+                    e.id === empId ? { ...e, isLeft: true, leftAt: leftDate } : e
                   )
                 );
-                pushToast(`Marked ${empId} as left for exit settlement`);
+                pushToast("Marked employee as left for exit settlement");
               }}
               onOpenLeaveModal={(siteId) => {
                 const firstEmp = visibleEmployees.find((e) => e.siteId === siteId) || visibleEmployees[0];
                 setLeaveForm((p) => ({ ...p, siteId, empId: firstEmp?.id || p.empId }));
                 setActiveModal("leave");
               }}
-              onUpdateLeaveStatus={(leaveId, status) => {
+              onUpdateLeaveStatus={async (leaveId, status) => {
+                if (apiConnected && isUuid(leaveId)) {
+                  await wardenApi.reviewLeave(leaveId, status).catch(() => undefined);
+                }
                 setLeaves((prev) => prev.map((l) => (l.id === leaveId ? { ...l, status } : l)));
-                pushToast(`Leave ${leaveId} ${status.toLowerCase()}`);
+                pushToast(`Leave ${status.toLowerCase()}`);
               }}
               onCreateSite={hasPerm("sites:create") ? () => setActiveModal("site") : undefined}
               onOpenClaimModal={(siteId) => {
@@ -1650,16 +2184,23 @@ function AppShell() {
               searchQuery={searchQuery}
               canCrud={hasPerm("employees:crud")}
               onOpenEmployeeModal={handleOpenEmployeeModal}
-              onDeleteEmployee={(empId) => {
+              onDeleteEmployee={async (empId) => {
+                if (apiConnected && isUuid(empId)) {
+                  await wardenApi.deleteEmployee(empId).catch(() => undefined);
+                }
                 setEmployees((prev) => prev.filter((e) => e.id !== empId));
-                pushToast(`Removed employee ${empId}`);
+                pushToast("Removed employee");
                 logAudit(`Deleted employee ${empId}`);
               }}
-              onOffboardEmployee={(empId) => {
+              onOffboardEmployee={async (empId) => {
+                const leftDate = todayIso();
+                if (apiConnected && isUuid(empId)) {
+                  await wardenApi.offboardEmployee(empId, { left_at: leftDate, exit_reason: "Resigned" }).catch(() => undefined);
+                }
                 setEmployees((prev) =>
-                  prev.map((e) => (e.id === empId ? { ...e, isLeft: true, leftAt: "16 Dec 2026" } : e))
+                  prev.map((e) => (e.id === empId ? { ...e, isLeft: true, leftAt: leftDate } : e))
                 );
-                pushToast(`Marked ${empId} as left for exit settlement`);
+                pushToast("Marked employee as left for exit settlement");
               }}
               onEnrollFace={(empId) => {
                 setEmployees((prev) => prev.map((e) => (e.id === empId ? { ...e, faceEnrolled: true } : e)));
@@ -1667,10 +2208,13 @@ function AppShell() {
               }}
               onUploadPhoto={(empId, dataUrl) => {
                 setEmployees((prev) => prev.map((e) => (e.id === empId ? { ...e, photoDataUrl: dataUrl } : e)));
-                pushToast(`Updated photo for ${empId}`);
+                pushToast("Updated employee photo");
               }}
               onOpenShiftModal={handleOpenShiftModal}
-              onToggleShiftActive={(shiftId) => {
+              onToggleShiftActive={async (shiftId) => {
+                if (apiConnected && isUuid(shiftId)) {
+                  await wardenApi.toggleShift(shiftId).catch(() => undefined);
+                }
                 setShifts((prev) => prev.map((s) => (s.id === shiftId ? { ...s, active: !s.active } : s)));
                 pushToast("Updated shift status");
               }}
@@ -1695,8 +2239,12 @@ function AppShell() {
                 setActiveModal("reconcile");
               }}
               onOpenItemModal={handleOpenItemModal}
-              onToggleItemActive={(sku: string) => {
-                setItems((prev) => prev.map((it) => (it.sku === sku ? { ...it, active: !it.active } : it)));
+              onToggleItemActive={async (sku: string) => {
+                const it = items.find((x) => x.sku === sku);
+                if (apiConnected && it?.id && isUuid(it.id)) {
+                  await wardenApi.toggleItem(it.id).catch(() => undefined);
+                }
+                setItems((prev) => prev.map((x) => (x.sku === sku ? { ...x, active: !x.active } : x)));
                 pushToast(`Updated ${sku} status`);
               }}
               onReverseLedger={handleReverseLedger}
@@ -1715,7 +2263,10 @@ function AppShell() {
               advances={advances}
               searchQuery={searchQuery}
               canManageRules={hasPerm("payroll:rules")}
-              onToggleRule={(id) => {
+              onToggleRule={async (id) => {
+                if (apiConnected && isUuid(id)) {
+                  await wardenApi.toggleWageRule(id).catch(() => undefined);
+                }
                 setWageRules((prev) =>
                   prev.map((r) => (r.id === id ? { ...r, active: !r.active } : r))
                 );
@@ -1750,9 +2301,12 @@ function AppShell() {
                 pushToast("Copied invite link");
               }}
               onTestInviteOnboarding={(inv) => setOnboardingState({ mode: "invite", invite: inv })}
-              onRevokeInvite={(inviteId) => {
+              onRevokeInvite={async (inviteId) => {
+                if (apiConnected && isUuid(inviteId)) {
+                  await wardenApi.revokeInvite(inviteId).catch(() => undefined);
+                }
                 setInvites((prev) => prev.map((i) => (i.id === inviteId ? { ...i, status: "REVOKED" } : i)));
-                pushToast(`Revoked invite ${inviteId}`);
+                pushToast("Revoked invite link");
               }}
             />
           )}
@@ -2274,11 +2828,14 @@ function AppShell() {
                     setReconcileForm((p) => ({ ...p, sku, siteId, countedQty: String(st?.onHand ?? 0) }));
                   }}
                 >
-                  {visibleStock.map((s) => (
-                    <option key={`${s.sku}-${s.siteId}`} value={`${s.sku}::${s.siteId}`}>
-                      {s.sku} — {s.name} ({s.siteId}: {s.onHand} {s.unit})
-                    </option>
-                  ))}
+                  {visibleStock.map((s) => {
+                    const sName = sites.find((st) => st.id === s.siteId)?.name || s.siteId;
+                    return (
+                      <option key={`${s.sku}-${s.siteId}`} value={`${s.sku}::${s.siteId}`}>
+                        {s.sku} — {s.name} ({sName}: {s.onHand} {s.unit})
+                      </option>
+                    );
+                  })}
                 </select>
               </div>
               <div className="grid-2">
@@ -2386,14 +2943,21 @@ function AppShell() {
                 <label className="field-label">SKU to transfer</label>
                 <select
                   className="field-input"
-                  value={transferForm.sku}
-                  onChange={(e) => setTransferForm((p) => ({ ...p, sku: e.target.value }))}
+                  value={`${transferForm.sku}::${transferForm.fromSiteId}`}
+                  onChange={(e) => {
+                    const [sku, fromSiteId] = e.target.value.split("::");
+                    const nextDest = sites.find((s) => s.id !== fromSiteId)?.id || "";
+                    setTransferForm((p) => ({ ...p, sku, fromSiteId, toSiteId: p.toSiteId === fromSiteId ? nextDest : p.toSiteId }));
+                  }}
                 >
-                  {visibleStock.map((s) => (
-                    <option key={s.sku} value={s.sku}>
-                      {s.sku} — {s.name} ({s.siteId})
-                    </option>
-                  ))}
+                  {visibleStock.map((s) => {
+                    const sName = sites.find((st) => st.id === s.siteId)?.name || s.siteId;
+                    return (
+                      <option key={`${s.sku}-${s.siteId}`} value={`${s.sku}::${s.siteId}`}>
+                        {s.sku} — {s.name} ({sName}: {s.onHand} {s.unit})
+                      </option>
+                    );
+                  })}
                 </select>
               </div>
               <div className="grid-2">
@@ -2604,6 +3168,9 @@ function AppShell() {
           }}
           onSiteCreated={(st) => {
             setSites((prev) => [...prev, { ...st, active: true }]);
+            if (st.warehouseId) {
+              setWarehouses((prev) => [...prev, { id: st.warehouseId!, code: st.code || "", name: st.name, site_id: st.id }]);
+            }
             setSelectedSiteId(st.id);
           }}
           onInviteCreated={(inv) => {
@@ -2613,7 +3180,7 @@ function AppShell() {
                 token: inv.token,
                 url: inv.url,
                 email: inv.email,
-                roleId: "role-site-sup",
+                roleId: "role-supervisor",
                 team: inv.team,
                 managerId: null,
                 assignedSites: [],

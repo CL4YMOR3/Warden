@@ -66,7 +66,7 @@ interface WelcomeWizardProps {
   user: LiveAuthUser;
   apiConnected: boolean;
   onApplyOrgProfile: (opts: { orgName: string; accent: string; terminology: Record<string, string> }) => void;
-  onSiteCreated: (site: { id: string; name: string; lat: number; lng: number; radiusM: number }) => void;
+  onSiteCreated: (site: { id: string; code?: string; warehouseId?: string; name: string; lat: number; lng: number; radiusM: number }) => void;
   onInviteCreated: (invite: { id: string; token: string; url: string; email: string; team: string }) => void;
   onComplete: (startTour: boolean) => void;
 }
@@ -139,18 +139,20 @@ export const WelcomeWizard: React.FC<WelcomeWizardProps> = ({
       const numRad = Number(radiusM) || 200;
       const code = `SITE-${cleanName.replace(/[^A-Za-z]/g, "").slice(0, 3).toUpperCase() || "ONE"}-${Math.floor(10 + Math.random() * 89)}`;
       let id = code;
+      let warehouseId: string | undefined;
       if (apiConnected) {
         const res = await wardenApi.createSite({
           name: cleanName,
           code,
           latitude: numLat,
           longitude: numLng,
-          geofence_radius_m: numRad,
+          radius_meters: numRad,
         });
         id = String(res.id);
-        await wardenApi.createWarehouse({ code, name: cleanName }).catch(() => undefined);
+        const wh = await wardenApi.createWarehouse({ code, name: cleanName, site_id: id }).catch(() => null);
+        if (wh?.id) warehouseId = String(wh.id);
       }
-      onSiteCreated({ id, name: cleanName, lat: numLat, lng: numLng, radiusM: numRad });
+      onSiteCreated({ id, code, warehouseId, name: cleanName, lat: numLat, lng: numLng, radiusM: numRad });
       setStep(2);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not save site");

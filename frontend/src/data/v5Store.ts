@@ -29,6 +29,8 @@ export const ALL_PERMISSIONS: { id: PermissionId; label: string }[] = [
 
 export interface WorkSite {
   id: string;
+  code?: string;
+  warehouseId?: string;
   name: string;
   lat: number;
   lng: number;
@@ -90,6 +92,7 @@ export interface EmployeeItem {
 }
 
 export interface ItemMaster {
+  id?: string;
   sku: string;
   name: string;
   group: "Packaging" | "Cold Chain" | "Safety" | "Consumables";
