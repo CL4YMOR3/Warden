@@ -7,7 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.audit import record_audit
 from app.core.db import get_db
-from app.core.rbac import AuthContext, assert_scope_access, require_permission
+from app.core.rbac import AuthContext, assert_scope_access, assert_site_access, require_permission
 from app.modules.inventory.models import Item, StockLedger, Warehouse
 from app.modules.inventory.schemas import (
     ItemCreate,
@@ -79,6 +79,9 @@ async def list_warehouses(
     allowed = auth.allowed_scope_ids("warehouse")
     if allowed is not None:
         stmt = stmt.where(Warehouse.id.in_(allowed))
+    allowed_sites = auth.allowed_site_ids()
+    if allowed_sites is not None:
+        stmt = stmt.where(Warehouse.site_id.in_(allowed_sites))
     return list((await db.execute(stmt)).scalars().all())
 
 
@@ -143,6 +146,10 @@ async def post_stock_move(
     db: AsyncSession = Depends(get_db),
 ):
     assert_scope_access(auth, "warehouse", payload.warehouse_id)
+    wh = (await db.execute(select(Warehouse).where(Warehouse.id == payload.warehouse_id))).scalar_one_or_none()
+    if not wh:
+        raise HTTPException(status_code=404, detail="Warehouse not found")
+    assert_site_access(auth, payload.site_id or wh.site_id)
     if payload.move_type in {"ADJUSTMENT", "RECONCILE"} and not auth.has_permission("inventory:adjust"):
         raise HTTPException(status_code=403, detail="Missing permission: inventory:adjust")
 
@@ -194,10 +201,18 @@ async def list_ledger(
     auth: AuthContext = Depends(require_permission("inventory:read")),
     db: AsyncSession = Depends(get_db),
 ):
-    stmt = select(StockLedger).order_by(StockLedger.created_at.desc()).limit(min(limit, 500))
+    stmt = (
+        select(StockLedger)
+        .join(Warehouse, Warehouse.id == StockLedger.warehouse_id)
+        .order_by(StockLedger.created_at.desc())
+        .limit(min(limit, 500))
+    )
     allowed = auth.allowed_scope_ids("warehouse")
     if allowed is not None:
         stmt = stmt.where(StockLedger.warehouse_id.in_(allowed))
+    allowed_sites = auth.allowed_site_ids()
+    if allowed_sites is not None:
+        stmt = stmt.where(Warehouse.site_id.in_(allowed_sites))
     return list((await db.execute(stmt)).scalars().all())
 
 
@@ -212,6 +227,8 @@ async def reverse_stock_move(
     if not orig:
         raise HTTPException(status_code=404, detail="Ledger entry not found")
     assert_scope_access(auth, "warehouse", orig.warehouse_id)
+    wh = (await db.execute(select(Warehouse).where(Warehouse.id == orig.warehouse_id))).scalar_one_or_none()
+    assert_site_access(auth, orig.site_id or (wh.site_id if wh else None))
 
     already = (
         await db.execute(select(StockLedger).where(StockLedger.reversed_entry_id == orig.id))
@@ -265,6 +282,12 @@ async def transfer_stock(
         raise HTTPException(status_code=400, detail="Source and destination warehouse must differ")
     assert_scope_access(auth, "warehouse", payload.from_warehouse_id)
     assert_scope_access(auth, "warehouse", payload.to_warehouse_id)
+    from_wh = (await db.execute(select(Warehouse).where(Warehouse.id == payload.from_warehouse_id))).scalar_one_or_none()
+    to_wh = (await db.execute(select(Warehouse).where(Warehouse.id == payload.to_warehouse_id))).scalar_one_or_none()
+    if not from_wh or not to_wh:
+        raise HTTPException(status_code=404, detail="Warehouse not found")
+    assert_site_access(auth, from_wh.site_id)
+    assert_site_access(auth, to_wh.site_id)
 
     # Acquire both locks in deterministic order before checking balance to avoid A<->B deadlocks
     await _acquire_locks(
@@ -335,6 +358,9 @@ async def get_stock_balances(
     allowed = auth.allowed_scope_ids("warehouse")
     if allowed is not None:
         stmt = stmt.where(Warehouse.id.in_(allowed))
+    allowed_sites = auth.allowed_site_ids()
+    if allowed_sites is not None:
+        stmt = stmt.where(Warehouse.site_id.in_(allowed_sites))
 
     rows = (await db.execute(stmt)).all()
     return [StockBalanceOut(**row._mapping) for row in rows]

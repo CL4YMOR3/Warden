@@ -12,6 +12,7 @@ from app.core.db import get_db
 from app.core.rate_limit import SlidingWindowRateLimiter
 from app.core.rbac import AuthContext, build_auth_context, get_current_auth, require_permission
 from app.core.security import create_token, decode_token, hash_password, verify_password
+from app.modules.branding.models import ClientBranding
 from app.modules.rbac.models import AuditLog, Invite, Permission, Role, User, UserScope
 from app.modules.rbac.schemas import (
     AuditLogOut,
@@ -58,6 +59,7 @@ def _serialize_me(ctx: AuthContext) -> UserMeOut:
         manager_id=ctx.user.manager_id,
         is_active=ctx.user.is_active,
         is_superuser=ctx.is_superuser,
+        fre_completed=bool(getattr(ctx.user, "fre_completed", False)),
         onboarded_at=ctx.user.onboarded_at,
         roles=sorted(ctx.roles),
         permissions=sorted(ctx.permissions),
@@ -71,6 +73,8 @@ def _serialize_role(role: Role) -> RoleOut:
         name=role.name,
         description=role.description,
         is_system=role.is_system,
+        site_scope_mode=getattr(role, "site_scope_mode", "ASSIGNED") or "ASSIGNED",
+        assigned_site_ids=[str(s) for s in (getattr(role, "assigned_site_ids", None) or [])],
         permissions=sorted(p.code for p in role.permissions),
     )
 
@@ -128,10 +132,20 @@ async def signup(
     if is_first_user:
         super_role = (await db.execute(select(Role).where(Role.name == "SuperAdmin"))).scalar_one_or_none()
         if not super_role:
-            super_role = Role(name="SuperAdmin", description="Full organization control", is_system=True)
+            super_role = Role(
+                name="SuperAdmin",
+                description="Full organization control",
+                is_system=True,
+                site_scope_mode="ALL",
+            )
             db.add(super_role)
             await db.flush()
         assigned_roles = [super_role]
+        branding = (await db.execute(select(ClientBranding).where(ClientBranding.tenant_key == "default"))).scalar_one_or_none()
+        if not branding:
+            db.add(ClientBranding(tenant_key="default", org_name=org_name))
+        else:
+            branding.org_name = org_name
     else:
         if not payload.invite_token:
             raise HTTPException(
@@ -162,6 +176,13 @@ async def signup(
             assigned_roles = [role]
         team_name = invite.team_name
         manager_id = invite.manager_id
+        branding = (await db.execute(select(ClientBranding).where(ClientBranding.tenant_key == "default"))).scalar_one_or_none()
+        if branding and branding.org_name and branding.org_name.strip() != "Warden Operations":
+            org_name = branding.org_name.strip()
+        elif invite.created_by:
+            creator = (await db.execute(select(User).where(User.id == invite.created_by))).scalar_one_or_none()
+            if creator and creator.org_name:
+                org_name = creator.org_name
         for sid in invite.assigned_site_ids or []:
             try:
                 user_scopes.append(UserScope(scope_type="site", scope_id=UUID(str(sid))))
@@ -215,11 +236,19 @@ async def preview_invite(token: str, db: AsyncSession = Depends(get_db)):
     if expires_at < datetime.now(timezone.utc):
         raise HTTPException(status_code=400, detail="Invite link has expired")
     role = (await db.execute(select(Role).where(Role.id == invite.role_id))).scalar_one_or_none()
+    branding = (await db.execute(select(ClientBranding).where(ClientBranding.tenant_key == "default"))).scalar_one_or_none()
+    resolved_org = settings.APP_NAME
+    if branding and branding.org_name and branding.org_name.strip() and branding.org_name.strip() != "Warden Operations":
+        resolved_org = branding.org_name.strip()
+    elif invite.created_by:
+        creator = (await db.execute(select(User).where(User.id == invite.created_by))).scalar_one_or_none()
+        if creator and creator.org_name:
+            resolved_org = creator.org_name
     return InvitePreviewOut(
         email=invite.email,
         role_name=role.name if role else "Member",
         team_name=invite.team_name,
-        org_name=settings.APP_NAME,
+        org_name=resolved_org,
         expires_at=invite.expires_at,
     )
 
@@ -285,6 +314,16 @@ async def get_me(auth: AuthContext = Depends(get_current_auth)):
     return _serialize_me(auth)
 
 
+@router.post("/auth/me/fre-complete")
+async def complete_fre(
+    auth: AuthContext = Depends(get_current_auth),
+    db: AsyncSession = Depends(get_db),
+):
+    auth.user.fre_completed = True
+    await db.commit()
+    return {"fre_completed": True}
+
+
 @router.get("/rbac/permissions", response_model=list[PermissionOut])
 async def list_permissions(
     _: AuthContext = Depends(require_permission("rbac:read")),
@@ -317,7 +356,14 @@ async def create_custom_role(
     if payload.permission_codes:
         perms = list((await db.execute(select(Permission).where(Permission.code.in_(payload.permission_codes)))).scalars().all())
 
-    role = Role(name=payload.name, description=payload.description, is_system=False, permissions=perms)
+    role = Role(
+        name=payload.name,
+        description=payload.description,
+        is_system=False,
+        site_scope_mode=payload.site_scope_mode or "ASSIGNED",
+        assigned_site_ids=payload.assigned_site_ids or [],
+        permissions=perms,
+    )
     db.add(role)
     await db.flush()
     await record_audit(
@@ -352,6 +398,10 @@ async def update_role(
         role.name = payload.name
     if payload.description is not None:
         role.description = payload.description
+    if payload.site_scope_mode is not None:
+        role.site_scope_mode = payload.site_scope_mode
+    if payload.assigned_site_ids is not None:
+        role.assigned_site_ids = payload.assigned_site_ids
     if payload.permission_codes is not None:
         perms = list((await db.execute(select(Permission).where(Permission.code.in_(payload.permission_codes)))).scalars().all())
         role.permissions = perms
@@ -483,7 +533,8 @@ async def update_user(
     if payload.is_active is not None:
         user.is_active = payload.is_active
     if payload.role_names is not None:
-        user.roles = list((await db.execute(select(Role).where(Role.name.in_(payload.role_names)))).scalars().all())
+        lowered = [n.strip().lower() for n in payload.role_names]
+        user.roles = list((await db.execute(select(Role).where(func.lower(Role.name).in_(lowered)))).scalars().all())
     if payload.scopes is not None:
         user.scopes = [UserScope(scope_type=s.scope_type, scope_id=s.scope_id) for s in payload.scopes]
 
@@ -508,7 +559,9 @@ async def create_invite(
     auth: AuthContext = Depends(require_permission("rbac:manage")),
     db: AsyncSession = Depends(get_db),
 ):
-    role = (await db.execute(select(Role).where(Role.name == payload.role_name))).scalar_one_or_none()
+    role = (
+        await db.execute(select(Role).where(func.lower(Role.name) == payload.role_name.strip().lower()))
+    ).scalar_one_or_none()
     if not role:
         raise HTTPException(status_code=404, detail=f"Role not found: {payload.role_name}")
     token = secrets.token_urlsafe(24)

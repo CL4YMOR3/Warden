@@ -43,6 +43,7 @@ class UserMeOut(BaseModel):
     manager_id: UUID | None = None
     is_active: bool = True
     is_superuser: bool
+    fre_completed: bool = False
     onboarded_at: datetime | None = None
     roles: list[str]
     permissions: list[str]
@@ -79,12 +80,16 @@ class RoleCreateRequest(BaseModel):
     name: str = Field(min_length=2, max_length=60)
     description: str = ""
     permission_codes: list[str] = []
+    site_scope_mode: str = "ASSIGNED"
+    assigned_site_ids: list[str] = []
 
 
 class RoleUpdateRequest(BaseModel):
     name: str | None = Field(default=None, min_length=2, max_length=60)
     description: str | None = None
     permission_codes: list[str] | None = None
+    site_scope_mode: str | None = None
+    assigned_site_ids: list[str] | None = None
 
 
 class RoleOut(BaseModel):
@@ -92,6 +97,8 @@ class RoleOut(BaseModel):
     name: str
     description: str
     is_system: bool
+    site_scope_mode: str = "ASSIGNED"
+    assigned_site_ids: list[str] = []
     permissions: list[str]
 
 

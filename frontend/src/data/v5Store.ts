@@ -174,11 +174,58 @@ export interface AuditItem {
 export const INITIAL_SITES: WorkSite[] = [];
 
 export const INITIAL_ROLES: RoleDef[] = [
-  { id: "role-super-admin", name: "Super Admin", isSystem: true, scopeMode: "ALL", assignedSites: [], permissions: ALL_PERMISSIONS.map((p) => p.id) },
-  { id: "role-exec", name: "Executive (Read-Only)", scopeMode: "ALL", assignedSites: [], permissions: ["sites:view", "employees:view", "payroll:view"] },
-  { id: "role-supervisor", name: "Site Supervisor", scopeMode: "ASSIGNED", assignedSites: [], permissions: ["sites:view", "employees:view", "employees:crud", "attendance:take", "inventory:view", "inventory:move", "payroll:view"] },
-  { id: "role-storekeeper", name: "Storekeeper", scopeMode: "ASSIGNED", assignedSites: [], permissions: ["inventory:view", "inventory:move"] },
+  { id: "role-super-admin", name: "Super Admin", backendName: "SuperAdmin", isSystem: true, scopeMode: "ALL", assignedSites: [], permissions: ALL_PERMISSIONS.map((p) => p.id) },
+  { id: "role-hr", name: "HR Manager", backendName: "HRManager", scopeMode: "ALL", assignedSites: [], permissions: ["sites:view", "employees:view", "employees:crud", "attendance:take", "payroll:view", "payroll:rules", "users:manage"] },
+  { id: "role-exec", name: "Viewer", backendName: "Viewer", scopeMode: "ALL", assignedSites: [], permissions: ["sites:view", "employees:view", "inventory:view", "payroll:view"] },
+  { id: "role-supervisor", name: "Site Supervisor", backendName: "SiteSupervisor", scopeMode: "ASSIGNED", assignedSites: [], permissions: ["sites:view", "employees:view", "employees:crud", "attendance:take", "inventory:view", "inventory:move", "payroll:view"] },
+  { id: "role-storekeeper", name: "StoreKeeper", backendName: "StoreKeeper", scopeMode: "ASSIGNED", assignedSites: [], permissions: ["sites:view", "inventory:view", "inventory:move"] },
 ];
+
+const UI_TO_BACKEND_PERMS: Record<PermissionId, string[]> = {
+  "sites:view": ["attendance:read"],
+  "sites:create": ["attendance:write", "inventory:adjust"],
+  "employees:view": ["shifts:read"],
+  "employees:crud": ["shifts:write", "employees:kyc_reveal"],
+  "attendance:take": ["attendance:take", "attendance:write", "attendance:import"],
+  "inventory:view": ["inventory:read"],
+  "inventory:move": ["inventory:write", "inventory:adjust"],
+  "payroll:view": ["payroll:read"],
+  "payroll:rules": ["payroll:run"],
+  "users:manage": ["rbac:read", "rbac:manage"],
+  "rbac:manage": ["rbac:manage"],
+  "branding:edit": ["branding:manage"],
+};
+
+export function toBackendPermissionCodes(perms: PermissionId[]): string[] {
+  const out = new Set<string>();
+  for (const p of perms) {
+    for (const code of UI_TO_BACKEND_PERMS[p] || []) {
+      out.add(code);
+    }
+  }
+  return Array.from(out);
+}
+
+export function fromBackendPermissionCodes(codes: string[]): PermissionId[] {
+  if (codes.includes("*")) {
+    return ALL_PERMISSIONS.map((p) => p.id);
+  }
+  const codeSet = new Set(codes);
+  const out: PermissionId[] = [];
+  if (codeSet.has("attendance:read")) out.push("sites:view");
+  if (codeSet.has("attendance:write") && codeSet.has("inventory:adjust")) out.push("sites:create");
+  if (codeSet.has("shifts:read")) out.push("employees:view");
+  if (codeSet.has("shifts:write")) out.push("employees:crud");
+  if (codeSet.has("attendance:take")) out.push("attendance:take");
+  if (codeSet.has("inventory:read")) out.push("inventory:view");
+  if (codeSet.has("inventory:write") || codeSet.has("inventory:adjust")) out.push("inventory:move");
+  if (codeSet.has("payroll:read")) out.push("payroll:view");
+  if (codeSet.has("payroll:run")) out.push("payroll:rules");
+  if (codeSet.has("rbac:read")) out.push("users:manage");
+  if (codeSet.has("rbac:manage")) out.push("rbac:manage");
+  if (codeSet.has("branding:manage")) out.push("branding:edit");
+  return Array.from(new Set(out));
+}
 
 export const INITIAL_RULES: WageRule[] = [];
 

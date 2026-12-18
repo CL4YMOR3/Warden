@@ -62,6 +62,7 @@ class EmployeeOut(BaseModel):
     site_id: UUID | None = None
     designation: str = ""
     is_active: bool
+    face_enrolled: bool = False
     left_at: date | None = None
     exit_reason: str = ""
 

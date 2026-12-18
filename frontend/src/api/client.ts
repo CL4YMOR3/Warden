@@ -1,4 +1,12 @@
 export const API_BASE = import.meta.env.VITE_API_BASE_URL ?? "/api/v1";
+export const API_ORIGIN = API_BASE.replace(/\/api\/v1\/?$/, "");
+
+export function resolveApiAssetUrl(path: string | null | undefined): string {
+  if (!path) return "";
+  if (/^(https?:|data:|blob:)/i.test(path)) return path;
+  if (path.startsWith("/")) return `${API_ORIGIN}${path}`;
+  return path;
+}
 
 const ACCESS_SESSION_KEY = "warden_access_token";
 const HAS_SESSION_KEY = "warden_has_session";
@@ -125,14 +133,24 @@ export const wardenApi = {
       org_name: string;
       team_name: string;
       is_superuser: boolean;
+      fre_completed?: boolean;
       roles: string[];
       permissions: string[];
+      scopes?: Record<string, string[]>;
     }>("/auth/me", {}, 10000),
+  completeFre: () =>
+    apiFetch<{ ok: boolean; fre_completed: boolean }>("/auth/me/fre-complete", { method: "POST" }),
 
   // Sites & Attendance
   listSites: () => apiFetch<any[]>("/attendance/sites"),
   createSite: (body: { name: string; code: string; latitude: number; longitude: number; radius_meters: number }) =>
     apiFetch<any>("/attendance/sites", { method: "POST", body: JSON.stringify(body) }),
+  listAttendance: (startDate: string, endDate: string) =>
+    apiFetch<any[]>(
+      `/attendance/records?start_date=${encodeURIComponent(startDate)}&end_date=${encodeURIComponent(endDate)}`
+    ),
+  enrollFace: (body: { employee_id: string; embedding: number[]; model_version?: string }) =>
+    apiFetch<any>("/attendance/face/enroll", { method: "POST", body: JSON.stringify(body) }),
   manualAttendance: (body: Record<string, unknown>) =>
     apiFetch<any>("/attendance/manual", { method: "POST", body: JSON.stringify(body) }),
 
@@ -202,15 +220,42 @@ export const wardenApi = {
   upsertWageProfile: (body: Record<string, unknown>) =>
     apiFetch<any>("/payroll/wage-profiles", { method: "POST", body: JSON.stringify(body) }),
   listPayrollRuns: () => apiFetch<any[]>("/payroll/runs"),
+  generatePayrollRun: (body: { period_start: string; period_end: string }) =>
+    apiFetch<any>("/payroll/runs", { method: "POST", body: JSON.stringify(body) }),
   lockPayrollRun: (id: string) => apiFetch<any>(`/payroll/runs/${id}/lock`, { method: "POST" }),
 
   // RBAC, Users, Invites, Audit & Branding
   listRoles: () => apiFetch<any[]>("/rbac/roles"),
-  createRole: (body: { name: string; description?: string; permission_codes?: string[] }) =>
+  createRole: (body: {
+    name: string;
+    description?: string;
+    permission_codes?: string[];
+    site_scope_mode?: "ALL" | "ASSIGNED";
+    assigned_site_ids?: string[];
+  }) =>
     apiFetch<any>("/rbac/roles", { method: "POST", body: JSON.stringify(body) }),
-  updateRole: (id: string, body: { name?: string; description?: string; permission_codes?: string[] }) =>
+  updateRole: (
+    id: string,
+    body: {
+      name?: string;
+      description?: string;
+      permission_codes?: string[];
+      site_scope_mode?: "ALL" | "ASSIGNED";
+      assigned_site_ids?: string[];
+    }
+  ) =>
     apiFetch<any>(`/rbac/roles/${id}`, { method: "PUT", body: JSON.stringify(body) }),
   listUsers: () => apiFetch<any[]>("/rbac/users"),
+  updateUser: (
+    id: string,
+    body: {
+      full_name?: string;
+      team_name?: string;
+      is_active?: boolean;
+      role_names?: string[];
+      scopes?: { scope_type: string; scope_id: string }[];
+    }
+  ) => apiFetch<any>(`/rbac/users/${id}`, { method: "PUT", body: JSON.stringify(body) }),
   getOrgTree: () => apiFetch<{ tree: Record<string, any[]>; total_users: number }>("/rbac/org-tree"),
   listInvites: () => apiFetch<any[]>("/rbac/invites"),
   createInvite: (body: Record<string, unknown>) =>

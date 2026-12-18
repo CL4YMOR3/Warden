@@ -41,6 +41,8 @@ class Role(Base):
     name: Mapped[str] = mapped_column(String(60), unique=True, index=True, nullable=False)
     description: Mapped[str] = mapped_column(String(255), default="")
     is_system: Mapped[bool] = mapped_column(Boolean, default=False)
+    site_scope_mode: Mapped[str] = mapped_column(String(16), default="ASSIGNED")
+    assigned_site_ids: Mapped[list[str]] = mapped_column(JSON, default=list)
 
     permissions: Mapped[list[Permission]] = relationship(
         secondary="role_permissions", lazy="selectin"
@@ -74,6 +76,7 @@ class User(Base):
     )
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
     is_superuser: Mapped[bool] = mapped_column(Boolean, default=False)
+    fre_completed: Mapped[bool] = mapped_column(Boolean, default=False)
     onboarded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=lambda: datetime.now(timezone.utc)

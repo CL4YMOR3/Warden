@@ -10,8 +10,10 @@ export interface LiveAuthUser {
   org_name: string;
   team_name: string;
   is_superuser: boolean;
+  fre_completed?: boolean;
   roles: string[];
   permissions: string[];
+  scopes?: Record<string, string[]>;
 }
 
 interface Props {
@@ -51,6 +53,7 @@ export const AuthGate: React.FC<Props> = ({
   const [showPassword, setShowPassword] = useState(false);
   const [token, setToken] = useState(inviteToken || "");
   const [inviteInfo, setInviteInfo] = useState<{ role_name: string; team_name: string; org_name: string } | null>(null);
+  const [inviteError, setInviteError] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
 
@@ -82,18 +85,32 @@ export const AuthGate: React.FC<Props> = ({
   useEffect(() => {
     if (!apiConnected || !token.trim() || mode !== "invite") {
       setInviteInfo(null);
+      setInviteError("");
       return;
     }
     let active = true;
+    setInviteError("");
     fetch(`${API_BASE}/auth/invites/${encodeURIComponent(token.trim())}`)
-      .then((r) => (r.ok ? r.json() : null))
-      .then((data) => {
+      .then(async (r) => {
+        if (!active) return;
+        if (!r.ok) {
+          setInviteInfo(null);
+          setInviteError("This invite link is invalid, expired, or has been revoked. Ask your administrator for a new link.");
+          return;
+        }
+        const data = await r.json();
         if (active && data) {
+          setInviteError("");
           setInviteInfo({ role_name: data.role_name, team_name: data.team_name, org_name: data.org_name });
           if (data.email && !email) setEmail(data.email);
         }
       })
-      .catch(() => undefined);
+      .catch(() => {
+        if (active) {
+          setInviteInfo(null);
+          setInviteError("Could not validate this invite link. Please check your connection and try again.");
+        }
+      });
     return () => {
       active = false;
     };
@@ -224,6 +241,12 @@ export const AuthGate: React.FC<Props> = ({
             </div>
           )}
 
+          {inviteError && mode === "invite" && (
+            <div className="auth-alert" role="alert" style={{ marginBottom: 14 }}>
+              {inviteError}
+            </div>
+          )}
+
           <form onSubmit={handleSubmit} className="stack-4">
             {mode === "signup" && (
               <div>
@@ -258,6 +281,7 @@ export const AuthGate: React.FC<Props> = ({
                   value={fullName}
                   onChange={(e) => setFullName(e.target.value)}
                   placeholder="Your full name"
+                  disabled={mode === "invite" && Boolean(inviteError)}
                   required
                 />
               </div>
@@ -277,6 +301,7 @@ export const AuthGate: React.FC<Props> = ({
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 placeholder="name@company.com"
+                disabled={mode === "invite" && Boolean(inviteError)}
                 required
               />
             </div>
@@ -316,6 +341,7 @@ export const AuthGate: React.FC<Props> = ({
                   onChange={(e) => setPassword(e.target.value)}
                   minLength={8}
                   placeholder="At least 8 characters"
+                  disabled={mode === "invite" && Boolean(inviteError)}
                   required
                 />
                 <button
@@ -343,7 +369,7 @@ export const AuthGate: React.FC<Props> = ({
             <button
               type="submit"
               className="btn btn-primary glass-interactive"
-              disabled={busy}
+              disabled={busy || (mode === "invite" && Boolean(inviteError))}
               style={{ width: "100%", marginTop: 4 }}
             >
               {busy

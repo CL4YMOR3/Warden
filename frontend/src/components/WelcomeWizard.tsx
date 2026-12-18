@@ -88,7 +88,7 @@ export const WelcomeWizard: React.FC<WelcomeWizardProps> = ({
   const [lng, setLng] = useState("86.4412");
   const [radiusM, setRadiusM] = useState("200");
   const [inviteEmail, setInviteEmail] = useState("");
-  const [inviteRole, setInviteRole] = useState<"SiteSupervisor" | "Storekeeper">("SiteSupervisor");
+  const [inviteRole, setInviteRole] = useState<"SiteSupervisor" | "StoreKeeper">("SiteSupervisor");
   const [inviteTeam, setInviteTeam] = useState("Operations");
   const [createdInviteUrl, setCreatedInviteUrl] = useState("");
   const [copied, setCopied] = useState(false);
@@ -420,10 +420,10 @@ export const WelcomeWizard: React.FC<WelcomeWizardProps> = ({
                             id="fre-inv-role"
                             className="field-input"
                             value={inviteRole}
-                            onChange={(e) => setInviteRole(e.target.value as "SiteSupervisor" | "Storekeeper")}
+                            onChange={(e) => setInviteRole(e.target.value as "SiteSupervisor" | "StoreKeeper")}
                           >
                             <option value="SiteSupervisor">Site Supervisor</option>
-                            <option value="Storekeeper">Storekeeper</option>
+                            <option value="StoreKeeper">StoreKeeper</option>
                           </select>
                         </div>
                         <div>

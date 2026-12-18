@@ -140,6 +140,8 @@ html, body {
   margin: 0;
   padding: 0;
   min-height: 100vh;
+  max-width: 100%;
+  overflow-x: clip;
   background-color: var(--bg-app);
   background-image:
     radial-gradient(56% 50% at 6% 4%, color-mix(in oklab, var(--accent) 42%, transparent) 0%, transparent 62%),
@@ -317,6 +319,8 @@ ul { list-style: none; padding: 0; }
   display: flex;
   min-height: 100vh;
   width: 100%;
+  max-width: 100%;
+  overflow-x: clip;
   position: relative;
 }
 
@@ -468,7 +472,7 @@ ul { list-style: none; padding: 0; }
 .search-wrap input:focus { background: var(--bg-card); }
 .search-wrap .keycap { position: absolute; right: 10px; top: 50%; transform: translateY(-50%); pointer-events: none; }
 
-.page-root { flex: 1; width: 100%; max-width: 1360px; margin: 0 auto; padding: 8px 28px 56px; position: relative; z-index: 1; }
+.page-root { flex: 1; width: 100%; min-width: 0; max-width: 1360px; margin: 0 auto; padding: 8px 28px 56px; position: relative; z-index: 1; overflow-x: clip; }
 
 /* Content Layer */
 .surface-panel {
@@ -476,6 +480,8 @@ ul { list-style: none; padding: 0; }
   border: 1px solid var(--border-content);
   box-shadow: var(--lg-specular), var(--lg-ring), var(--content-shadow);
   border-radius: 22px;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .surface-card {
@@ -484,6 +490,8 @@ ul { list-style: none; padding: 0; }
   box-shadow: var(--lg-specular), var(--lg-ring), var(--content-shadow);
   border-radius: 20px;
   padding: 16px;
+  min-width: 0;
+  max-width: 100%;
 }
 
 /* KPI Icon Badges (Semantic Duotone Tints) */
@@ -520,10 +528,10 @@ ul { list-style: none; padding: 0; }
 .grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
 .grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
 .grid-12 { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 20px; align-items: start; }
-.col-8 { grid-column: span 8; }
-.col-7 { grid-column: span 7; }
-.col-5 { grid-column: span 5; }
-.col-4 { grid-column: span 4; }
+.col-8 { grid-column: span 8; min-width: 0; }
+.col-7 { grid-column: span 7; min-width: 0; }
+.col-5 { grid-column: span 5; min-width: 0; }
+.col-4 { grid-column: span 4; min-width: 0; }
 
 .row-between { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
 .row-start { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
@@ -671,6 +679,8 @@ ul { list-style: none; padding: 0; }
 
 /* Crisp Data Table */
 .table-wrap {
+  width: 100%;
+  max-width: 100%;
   overflow-x: auto;
   overscroll-behavior: contain;
   scrollbar-gutter: stable;
@@ -796,12 +806,15 @@ dialog.app-dialog::backdrop {
   .sidebar-shell.open { transform: translateX(0); }
   .nav-btn { min-block-size: 2.75rem; }
 
-  .topbar { padding: 12px 16px 8px; gap: 10px; }
+  .topbar { padding: 12px 14px 8px; gap: 8px; flex-wrap: wrap; }
+  .topbar-left { flex: 1 1 auto; min-width: 0; }
+  .topbar-cluster { max-width: 100%; flex-shrink: 1; flex-wrap: wrap; padding: 4px; gap: 4px; }
+  .topbar-user-chip { display: none; }
   .page-title { font-size: 1.25rem; }
   .page-subtitle { font-size: 0.75rem; }
-  .page-root { padding: 8px 16px 104px; }
+  .page-root { padding: 8px 14px 104px; }
   .search-wrap { display: none; }
-  .kpi-grid-3, .grid-2, .grid-3 { grid-template-columns: 1fr; }
+  .kpi-grid-3, .grid-2, .grid-3 { grid-template-columns: minmax(0, 1fr); }
   .toast-region { bottom: 88px; right: 12px; left: 12px; width: auto; max-width: none; }
 
   .scroll-edge-bottom {
@@ -826,13 +839,15 @@ dialog.app-dialog::backdrop {
     display: flex;
     align-items: center;
     justify-content: space-around;
-    gap: 4px;
+    gap: 2px;
     position: fixed;
-    left: 14px;
-    right: 14px;
+    left: 10px;
+    right: 10px;
     bottom: max(12px, env(safe-area-inset-bottom));
     z-index: 32;
-    padding: 6px;
+    padding: 4px;
+    max-width: calc(100vw - 20px);
+    overflow: hidden;
     border-radius: 999px;
     background: var(--lg-chrome-bg);
     backdrop-filter: blur(var(--chrome-blur)) saturate(var(--chrome-sat)) brightness(var(--chrome-bright));
@@ -843,8 +858,9 @@ dialog.app-dialog::backdrop {
   .dock-btn {
     position: relative;
     flex: 1;
-    min-block-size: 3rem;
-    padding: 6px 4px;
+    min-width: 0;
+    min-block-size: 2.75rem;
+    padding: 6px 2px;
     border-radius: 999px;
     border: none;
     background: transparent;
@@ -854,7 +870,7 @@ dialog.app-dialog::backdrop {
     align-items: center;
     justify-content: center;
     gap: 2px;
-    font-size: 0.6875rem;
+    font-size: 0.65rem;
     font-weight: 500;
     cursor: pointer;
     transition: color 160ms var(--ease-spring);
@@ -869,7 +885,7 @@ dialog.app-dialog::backdrop {
     box-shadow: var(--lg-specular), 0 3px 10px rgba(15, 23, 42, 0.08);
     z-index: 0;
   }
-  .dock-content { position: relative; z-index: 1; display: flex; flex-direction: column; align-items: center; gap: 2px; }
+  .dock-content { position: relative; z-index: 1; display: flex; flex-direction: column; align-items: center; gap: 2px; max-width: 100%; }
 }
 
 @media (max-width: 520px) {

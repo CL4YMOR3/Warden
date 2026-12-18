@@ -10,7 +10,8 @@ from app.core.config import settings
 from app.core.storage import save_employee_photo
 from app.core.crypto import decrypt_pii, encrypt_pii, mask_aadhaar, mask_pan, mask_voter_id
 from app.core.db import get_db
-from app.core.rbac import AuthContext, assert_scope_access, require_permission
+from app.core.rbac import AuthContext, assert_scope_access, assert_site_access, require_permission
+from app.modules.attendance.models import EmployeeFaceProfile
 from app.modules.shifts.models import (
     AdvanceClaim,
     Department,
@@ -45,7 +46,7 @@ ALLOWED_PHOTO_TYPES = {"image/jpeg": ".jpg", "image/png": ".png", "image/webp": 
 MAX_PHOTO_BYTES = 2 * 1024 * 1024  # 2 MB
 
 
-def _serialize_employee(emp: Employee) -> EmployeeOut:
+def _serialize_employee(emp: Employee, face_enrolled: bool = False) -> EmployeeOut:
     return EmployeeOut(
         id=emp.id,
         employee_code=emp.employee_code,
@@ -60,6 +61,7 @@ def _serialize_employee(emp: Employee) -> EmployeeOut:
         site_id=emp.site_id,
         designation=emp.designation,
         is_active=emp.is_active,
+        face_enrolled=face_enrolled,
         left_at=emp.left_at,
         exit_reason=emp.exit_reason,
     )
@@ -98,8 +100,7 @@ async def create_employee(
     db: AsyncSession = Depends(get_db),
 ):
     assert_scope_access(auth, "department", payload.department_id)
-    if payload.site_id is not None:
-        assert_scope_access(auth, "site", payload.site_id)
+    assert_site_access(auth, payload.site_id)
 
     aadhaar_enc, aadhaar_last4 = encrypt_pii(payload.aadhaar_no)
     pan_enc, pan_last4 = encrypt_pii(payload.pan_no)
@@ -160,13 +161,14 @@ async def list_employees(
     allowed_dept = auth.allowed_scope_ids("department")
     if allowed_dept is not None:
         stmt = stmt.where(Employee.department_id.in_(allowed_dept))
-    allowed_site = auth.allowed_scope_ids("site")
+    allowed_site = auth.allowed_site_ids()
     if allowed_site is not None:
         stmt = stmt.where(Employee.site_id.in_(allowed_site))
     if site_id is not None:
         stmt = stmt.where(Employee.site_id == site_id)
     rows = (await db.execute(stmt)).scalars().all()
-    return [_serialize_employee(e) for e in rows]
+    enrolled_ids = set((await db.execute(select(EmployeeFaceProfile.employee_id))).scalars().all())
+    return [_serialize_employee(e, face_enrolled=e.id in enrolled_ids) for e in rows]
 
 
 @router.put("/employees/{employee_id}", response_model=EmployeeOut)
@@ -180,8 +182,9 @@ async def update_employee(
     emp = (await db.execute(select(Employee).where(Employee.id == employee_id))).scalar_one_or_none()
     if not emp:
         raise HTTPException(status_code=404, detail="Employee not found")
-    if emp.site_id is not None:
-        assert_scope_access(auth, "site", emp.site_id)
+    assert_site_access(auth, emp.site_id)
+    if payload.site_id is not None:
+        assert_site_access(auth, payload.site_id)
 
     updates = payload.model_dump(exclude_unset=True)
     if "aadhaar_no" in updates:
@@ -218,8 +221,7 @@ async def delete_employee(
     emp = (await db.execute(select(Employee).where(Employee.id == employee_id))).scalar_one_or_none()
     if not emp:
         raise HTTPException(status_code=404, detail="Employee not found")
-    if emp.site_id is not None:
-        assert_scope_access(auth, "site", emp.site_id)
+    assert_site_access(auth, emp.site_id)
     await record_audit(
         db,
         actor_user_id=auth.user.id,
@@ -244,8 +246,7 @@ async def reveal_employee_kyc(
     emp = (await db.execute(select(Employee).where(Employee.id == employee_id))).scalar_one_or_none()
     if not emp:
         raise HTTPException(status_code=404, detail="Employee not found")
-    if emp.site_id is not None:
-        assert_scope_access(auth, "site", emp.site_id)
+    assert_site_access(auth, emp.site_id)
 
     await record_audit(
         db,
@@ -277,6 +278,7 @@ async def upload_employee_photo(
     emp = (await db.execute(select(Employee).where(Employee.id == employee_id))).scalar_one_or_none()
     if not emp:
         raise HTTPException(status_code=404, detail="Employee not found")
+    assert_site_access(auth, emp.site_id)
     if file.content_type not in ALLOWED_PHOTO_TYPES:
         raise HTTPException(status_code=400, detail="Only JPEG, PNG, and WebP photos are allowed")
     raw = await file.read()
@@ -316,8 +318,7 @@ async def offboard_employee(
     emp = (await db.execute(select(Employee).where(Employee.id == employee_id))).scalar_one_or_none()
     if not emp:
         raise HTTPException(status_code=404, detail="Employee not found")
-    if emp.site_id is not None:
-        assert_scope_access(auth, "site", emp.site_id)
+    assert_site_access(auth, emp.site_id)
     emp.is_active = False
     emp.left_at = payload.left_at
     emp.exit_reason = payload.exit_reason
@@ -431,6 +432,7 @@ async def create_leave(
     emp = (await db.execute(select(Employee).where(Employee.id == payload.employee_id))).scalar_one_or_none()
     if not emp:
         raise HTTPException(status_code=404, detail="Employee not found")
+    assert_site_access(auth, payload.site_id or emp.site_id)
     lr = LeaveRequest(**payload.model_dump())
     db.add(lr)
     await db.commit()
@@ -441,10 +443,13 @@ async def create_leave(
 @router.get("/leaves", response_model=list[LeaveRequestOut])
 async def list_leaves(
     site_id: UUID | None = None,
-    _: AuthContext = Depends(require_permission("shifts:read")),
+    auth: AuthContext = Depends(require_permission("shifts:read")),
     db: AsyncSession = Depends(get_db),
 ):
     stmt = select(LeaveRequest).order_by(LeaveRequest.created_at.desc())
+    allowed = auth.allowed_site_ids()
+    if allowed is not None:
+        stmt = stmt.where(LeaveRequest.site_id.in_(allowed))
     if site_id is not None:
         stmt = stmt.where(LeaveRequest.site_id == site_id)
     return list((await db.execute(stmt)).scalars().all())
@@ -461,6 +466,7 @@ async def review_leave(
     lr = (await db.execute(select(LeaveRequest).where(LeaveRequest.id == leave_id))).scalar_one_or_none()
     if not lr:
         raise HTTPException(status_code=404, detail="Leave request not found")
+    assert_site_access(auth, lr.site_id)
     lr.status = payload.status
     lr.reviewed_by = auth.user.id
     await record_audit(
@@ -480,12 +486,13 @@ async def review_leave(
 @router.post("/claims", response_model=AdvanceClaimOut, status_code=status.HTTP_201_CREATED)
 async def create_claim(
     payload: AdvanceClaimCreate,
-    _: AuthContext = Depends(require_permission("shifts:write")),
+    auth: AuthContext = Depends(require_permission("shifts:write")),
     db: AsyncSession = Depends(get_db),
 ):
     emp = (await db.execute(select(Employee).where(Employee.id == payload.employee_id))).scalar_one_or_none()
     if not emp:
         raise HTTPException(status_code=404, detail="Employee not found")
+    assert_site_access(auth, payload.site_id or emp.site_id)
     claim = AdvanceClaim(**payload.model_dump())
     db.add(claim)
     await db.commit()
@@ -496,10 +503,13 @@ async def create_claim(
 @router.get("/claims", response_model=list[AdvanceClaimOut])
 async def list_claims(
     site_id: UUID | None = None,
-    _: AuthContext = Depends(require_permission("shifts:read")),
+    auth: AuthContext = Depends(require_permission("shifts:read")),
     db: AsyncSession = Depends(get_db),
 ):
     stmt = select(AdvanceClaim).order_by(AdvanceClaim.created_at.desc())
+    allowed = auth.allowed_site_ids()
+    if allowed is not None:
+        stmt = stmt.where(AdvanceClaim.site_id.in_(allowed))
     if site_id is not None:
         stmt = stmt.where(AdvanceClaim.site_id == site_id)
     return list((await db.execute(stmt)).scalars().all())
@@ -516,6 +526,7 @@ async def review_claim(
     claim = (await db.execute(select(AdvanceClaim).where(AdvanceClaim.id == claim_id))).scalar_one_or_none()
     if not claim:
         raise HTTPException(status_code=404, detail="Claim not found")
+    assert_site_access(auth, claim.site_id)
     claim.status = payload.status
     claim.reviewed_by = auth.user.id
     await record_audit(

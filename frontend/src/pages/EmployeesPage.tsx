@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import {
   Camera,
   CheckCircle,
@@ -27,7 +27,10 @@ interface EmployeesPageProps {
   onDeleteEmployee: (empId: string) => void;
   onOffboardEmployee: (empId: string) => void;
   onEnrollFace: (empId: string) => void;
-  onUploadPhoto: (empId: string, dataUrl: string) => void;
+  onUploadPhoto: (empId: string, file: File) => void | Promise<void>;
+  onRevealKyc?: (
+    empId: string
+  ) => Promise<{ aadhaar_no: string; pan_no: string; voter_id_no: string } | null>;
   onOpenShiftModal: (shiftId: string | null) => void;
   onToggleShiftActive: (shiftId: string) => void;
 }
@@ -50,6 +53,7 @@ export const EmployeesPage: React.FC<EmployeesPageProps> = ({
   onOffboardEmployee,
   onEnrollFace,
   onUploadPhoto,
+  onRevealKyc,
   onOpenShiftModal,
   onToggleShiftActive,
 }) => {
@@ -59,6 +63,10 @@ export const EmployeesPage: React.FC<EmployeesPageProps> = ({
   const [statusFilter, setStatusFilter] = useState<"ALL" | "ACTIVE" | "LEFT">("ALL");
   const [selectedId, setSelectedId] = useState<string>(employees[0]?.id || "");
   const [showIds, setShowIds] = useState(false);
+  const [kycLoading, setKycLoading] = useState(false);
+  const [kycRevealed, setKycRevealed] = useState<
+    Record<string, { aadhaar_no: string; pan_no: string; voter_id_no: string }>
+  >({});
 
   const siteName = (id: string) => sites.find((s) => s.id === id)?.name || id;
   const q = searchQuery.toLowerCase();
@@ -82,17 +90,37 @@ export const EmployeesPage: React.FC<EmployeesPageProps> = ({
   });
 
   const selected = filtered.find((e) => e.id === selectedId) || filtered[0] || null;
+  const activeDecryptedKyc = selected ? kycRevealed[selected.id] : undefined;
+
+  useEffect(() => {
+    setShowIds(false);
+  }, [selected?.id]);
+
+  const handleToggleKyc = async () => {
+    if (!selected) return;
+    if (showIds) {
+      setShowIds(false);
+      return;
+    }
+    if (onRevealKyc && !kycRevealed[selected.id]) {
+      setKycLoading(true);
+      try {
+        const res = await onRevealKyc(selected.id);
+        if (res) {
+          setKycRevealed((prev) => ({ ...prev, [selected.id]: res }));
+        }
+      } finally {
+        setKycLoading(false);
+      }
+    }
+    setShowIds(true);
+  };
 
   const handlePhotoFile = (empId: string, e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === "string") {
-        onUploadPhoto(empId, reader.result);
-      }
-    };
-    reader.readAsDataURL(file);
+    onUploadPhoto(empId, file);
+    e.target.value = "";
   };
 
   const renderAvatar = (emp: EmployeeItem, size = 36) => {
@@ -358,10 +386,11 @@ export const EmployeesPage: React.FC<EmployeesPageProps> = ({
                     <button
                       type="button"
                       className="btn btn-ghost btn-sm"
-                      onClick={() => setShowIds((v) => !v)}
+                      disabled={kycLoading}
+                      onClick={() => void handleToggleKyc()}
                     >
                       {showIds ? <EyeSlash size={14} /> : <Eye size={14} />}
-                      <span>{showIds ? "Mask" : "Show"}</span>
+                      <span>{showIds ? "Hide" : kycLoading ? "Revealing..." : "Show"}</span>
                     </button>
                   </div>
 
@@ -369,19 +398,25 @@ export const EmployeesPage: React.FC<EmployeesPageProps> = ({
                     <li className="row-between">
                       <span className="muted">Aadhaar card</span>
                       <span className="mono tabular" style={{ fontWeight: 500 }}>
-                        {maskId(selected.aadhaarNo, showIds)}
+                        {showIds && activeDecryptedKyc?.aadhaar_no
+                          ? activeDecryptedKyc.aadhaar_no
+                          : maskId(selected.aadhaarNo, showIds)}
                       </span>
                     </li>
                     <li className="row-between">
                       <span className="muted">PAN card</span>
                       <span className="mono tabular" style={{ fontWeight: 500 }}>
-                        {maskId(selected.panNo, showIds)}
+                        {showIds && activeDecryptedKyc?.pan_no
+                          ? activeDecryptedKyc.pan_no
+                          : maskId(selected.panNo, showIds)}
                       </span>
                     </li>
                     <li className="row-between">
                       <span className="muted">Voter ID (EPIC)</span>
                       <span className="mono tabular" style={{ fontWeight: 500 }}>
-                        {maskId(selected.voterIdNo, showIds)}
+                        {showIds && activeDecryptedKyc?.voter_id_no
+                          ? activeDecryptedKyc.voter_id_no
+                          : maskId(selected.voterIdNo, showIds)}
                       </span>
                     </li>
                     <li className="row-between">

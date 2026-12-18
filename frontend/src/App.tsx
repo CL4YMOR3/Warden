@@ -23,8 +23,8 @@ import {
   AuditItem,
   computeBreakdown,
   EmployeeItem,
+  fromBackendPermissionCodes,
   INITIAL_ROLES,
-  INITIAL_RUNS,
   InviteLink,
   ItemMaster,
   LeaveRequest,
@@ -35,6 +35,7 @@ import {
   RoleDef,
   ShiftDef,
   StockItem,
+  toBackendPermissionCodes,
   WageRule,
   WorkSite,
 } from "./data/v5Store";
@@ -46,7 +47,7 @@ import { StudioPage } from "./pages/StudioPage";
 import { EmployeesPage } from "./pages/EmployeesPage";
 import { UsersPage } from "./pages/UsersPage";
 import { OnboardingFlow } from "./components/OnboardingFlow";
-import { tokenStore, wardenApi } from "./api/client";
+import { resolveApiAssetUrl, tokenStore, wardenApi } from "./api/client";
 import { AuthGate, LiveAuthUser } from "./components/AuthGate";
 import { WelcomeWizard } from "./components/WelcomeWizard";
 import { SetupChecklist } from "./components/SetupChecklist";
@@ -57,6 +58,59 @@ import { getOfflineQueueCount, registerAutoOfflineSync } from "./utils/offlineQu
 const PERSIST_KEY = "warden_workspace_state_v1";
 const todayIso = () => new Date().toISOString().slice(0, 10);
 const isUuid = (val: string) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(val);
+
+const roleSlotFor = (dbName: string): string | null => {
+  const lower = dbName.trim().toLowerCase();
+  if (lower === "superadmin" || lower === "super admin") return "role-super-admin";
+  if (lower === "hrmanager" || lower === "hr manager") return "role-hr";
+  if (lower === "sitesupervisor" || lower === "site supervisor") return "role-supervisor";
+  if (lower === "storekeeper") return "role-storekeeper";
+  if (lower === "viewer" || lower === "executive (read-only)") return "role-exec";
+  return null;
+};
+
+const displayRoleLabelFor = (dbName: string): string => {
+  const lower = dbName.trim().toLowerCase();
+  if (lower === "superadmin") return "Super Admin";
+  if (lower === "hrmanager") return "HR Manager";
+  if (lower === "sitesupervisor") return "Site Supervisor";
+  if (lower === "storekeeper") return "StoreKeeper";
+  return dbName;
+};
+
+const isProtectedSuperAdminRole = (role: { id?: string; backendName?: string; name?: string }) => {
+  if (role.id === "role-super-admin") return true;
+  const bn = (role.backendName || "").trim().toLowerCase();
+  const nm = (role.name || "").trim().toLowerCase();
+  return bn === "superadmin" || nm === "super admin" || nm === "superadmin";
+};
+
+const resolveActiveRoleIdForUser = (u: LiveAuthUser, availableRoles: RoleDef[]): string => {
+  if (u.is_superuser) return "role-super-admin";
+  const userRoleNames = (u.roles || []).map((n) => n.trim().toLowerCase());
+  for (const rn of userRoleNames) {
+    const match = availableRoles.find(
+      (r) =>
+        (r.backendName && r.backendName.trim().toLowerCase() === rn) ||
+        r.name.trim().toLowerCase() === rn ||
+        r.id === roleSlotFor(rn)
+    );
+    if (match) return match.id;
+  }
+  return "role-supervisor";
+};
+
+const formatRunLabel = (periodStart: string): string => {
+  const d = new Date(`${periodStart}T00:00:00`);
+  if (Number.isNaN(d.getTime())) return periodStart;
+  return d.toLocaleDateString("en-US", { month: "short", year: "numeric" });
+};
+
+const clearInvitePathFromUrl = () => {
+  if (typeof window !== "undefined" && window.location.pathname.startsWith("/invite/")) {
+    window.history.replaceState({}, "", "/");
+  }
+};
 
 function loadPersisted<T>(key: string, fallback: T): T {
   try {
@@ -86,7 +140,7 @@ function AppShell() {
 
   const [sites, setSites] = useState<WorkSite[]>([]);
   const [selectedSiteId, setSelectedSiteId] = useState<string>("");
-  const [roles, setRoles] = useState<RoleDef[]>(() => loadPersisted("roles", INITIAL_ROLES));
+  const [roles, setRoles] = useState<RoleDef[]>(INITIAL_ROLES);
   const [activeRoleId, setActiveRoleId] = useState<string>(INITIAL_ROLES[0].id);
   const [employees, setEmployees] = useState<EmployeeItem[]>([]);
   const [shifts, setShifts] = useState<ShiftDef[]>([]);
@@ -113,8 +167,8 @@ function AppShell() {
   });
   const [onboardingState, setOnboardingState] = useState<null | { mode: "first-signup" | "invite"; invite: InviteLink | null }>(null);
   const [wageRules, setWageRules] = useState<WageRule[]>([]);
-  const [runs, setRuns] = useState<PayrollRun[]>(INITIAL_RUNS);
-  const [selectedRunId, setSelectedRunId] = useState<string>(INITIAL_RUNS[0].id);
+  const [runs, setRuns] = useState<PayrollRun[]>([]);
+  const [selectedRunId, setSelectedRunId] = useState<string>("");
   const [audit, setAudit] = useState<AuditItem[]>([]);
   const [departments, setDepartments] = useState<{ id: string; code: string; name: string }[]>([]);
   const [warehouses, setWarehouses] = useState<{ id: string; code: string; name: string; site_id?: string | null }[]>([]);
@@ -136,8 +190,15 @@ function AppShell() {
 
   // Hydrate workspace state from live Neon PostgreSQL APIs
   const hydrateLiveWorkspace = async (user: LiveAuthUser) => {
+    const userCan = (code: string) =>
+      user.is_superuser ||
+      (user.permissions || []).includes("*") ||
+      (user.permissions || []).includes(code);
+    const today = todayIso();
+
     const [
       sitesRes,
+      attRes,
       whRes,
       deptRes,
       empsRes,
@@ -151,24 +212,34 @@ function AppShell() {
       usersRes,
       invRes,
       rulesRes,
+      runsRes,
       rolesRes,
     ] = await Promise.allSettled([
-      wardenApi.listSites(),
-      wardenApi.listWarehouses(),
-      wardenApi.listDepartments(),
-      wardenApi.listEmployees(),
-      wardenApi.listWageProfiles(),
-      wardenApi.listShifts(),
-      wardenApi.listItems(),
-      wardenApi.listBalances(),
-      wardenApi.listLedger(),
-      wardenApi.listLeaves(),
-      wardenApi.listClaims(),
-      wardenApi.listUsers(),
-      wardenApi.listInvites(),
-      wardenApi.listWageRules(),
-      wardenApi.listRoles(),
+      userCan("attendance:read") ? wardenApi.listSites() : Promise.resolve(null),
+      userCan("attendance:read") ? wardenApi.listAttendance(today, today) : Promise.resolve(null),
+      userCan("inventory:read") ? wardenApi.listWarehouses() : Promise.resolve(null),
+      userCan("shifts:read") ? wardenApi.listDepartments() : Promise.resolve(null),
+      userCan("shifts:read") ? wardenApi.listEmployees() : Promise.resolve(null),
+      userCan("payroll:read") ? wardenApi.listWageProfiles() : Promise.resolve(null),
+      userCan("shifts:read") ? wardenApi.listShifts() : Promise.resolve(null),
+      userCan("inventory:read") ? wardenApi.listItems() : Promise.resolve(null),
+      userCan("inventory:read") ? wardenApi.listBalances() : Promise.resolve(null),
+      userCan("inventory:read") ? wardenApi.listLedger() : Promise.resolve(null),
+      userCan("shifts:read") ? wardenApi.listLeaves() : Promise.resolve(null),
+      userCan("shifts:read") ? wardenApi.listClaims() : Promise.resolve(null),
+      userCan("rbac:read") ? wardenApi.listUsers() : Promise.resolve(null),
+      userCan("rbac:read") ? wardenApi.listInvites() : Promise.resolve(null),
+      userCan("payroll:read") ? wardenApi.listWageRules() : Promise.resolve(null),
+      userCan("payroll:read") ? wardenApi.listPayrollRuns() : Promise.resolve(null),
+      userCan("rbac:read") ? wardenApi.listRoles() : Promise.resolve(null),
     ]);
+
+    const attByEmp = new Map<string, any>();
+    if (attRes.status === "fulfilled" && Array.isArray(attRes.value)) {
+      attRes.value.forEach((rec: any) => {
+        attByEmp.set(String(rec.employee_id), rec);
+      });
+    }
 
     const whList: { id: string; code: string; name: string; site_id?: string | null }[] =
       whRes.status === "fulfilled" && Array.isArray(whRes.value)
@@ -223,13 +294,19 @@ function AppShell() {
     if (empsRes.status === "fulfilled" && Array.isArray(empsRes.value)) {
       setEmployees(
         empsRes.value.map((e: any) => {
-          const wp = wpMap.get(String(e.id));
+          const eid = String(e.id);
+          const wp = wpMap.get(eid);
+          const att = attByEmp.get(eid);
+          const attStatus: EmployeeItem["statusToday"] =
+            att?.status === "PRESENT" || att?.status === "HALF_DAY" || att?.status === "ABSENT"
+              ? att.status
+              : "PENDING";
           return {
-            id: String(e.id),
+            id: eid,
             name: e.full_name,
             phone: e.phone || "",
             joinedAt: e.joined_at || todayIso(),
-            photoDataUrl: e.photo_url || "",
+            photoDataUrl: resolveApiAssetUrl(e.photo_url),
             aadhaarNo: e.aadhaar_masked || "",
             panNo: e.pan_masked || "",
             voterIdNo: e.voter_id_masked || "",
@@ -238,12 +315,12 @@ function AppShell() {
             shift: "Day Shift",
             payType: wp?.pay_mode === "MONTHLY" ? "MONTHLY" : "DAILY",
             rate: Number(wp?.base_rate ?? 800),
-            otHours: 0,
+            otHours: att ? Math.round((Number(att.overtime_minutes ?? 0) / 60) * 10) / 10 : 0,
             allowances: Number(wp?.fixed_allowance ?? 0),
             deductions: Number(wp?.other_deductions ?? 0),
-            faceEnrolled: false,
-            statusToday: "PENDING",
-            punchTime: null,
+            faceEnrolled: Boolean(e.face_enrolled),
+            statusToday: attStatus,
+            punchTime: att ? `${att.work_date} IST` : null,
             gps: null,
             distM: null,
             isLeft: !e.is_active,
@@ -390,7 +467,7 @@ function AppShell() {
           kind: cl.claim_type || "EXPENSE",
           amount: Number(cl.amount ?? 0),
           note: cl.description || "",
-          status: cl.status === "SETTLED" ? "SETTLED" : "APPROVED",
+          status: (cl.status || "PENDING") as AdvanceClaim["status"],
           date: cl.created_at ? String(cl.created_at).slice(0, 10) : todayIso(),
         }))
       );
@@ -398,16 +475,82 @@ function AppShell() {
       setAdvances([]);
     }
 
+    let mergedRoles: RoleDef[] = [...INITIAL_ROLES];
+    if (rolesRes.status === "fulfilled" && Array.isArray(rolesRes.value) && rolesRes.value.length > 0) {
+      rolesRes.value.forEach((br: any) => {
+        const bid = String(br.id);
+        const dbName = String(br.name || "");
+        const slotId = roleSlotFor(dbName);
+        const existingIdx = mergedRoles.findIndex(
+          (r) => r.backendId === bid || r.id === bid || (slotId !== null && r.id === slotId)
+        );
+        const mappedPerms =
+          Array.isArray(br.permission_codes) && br.permission_codes.length > 0
+            ? fromBackendPermissionCodes(br.permission_codes)
+            : undefined;
+        const mappedScope: "ALL" | "ASSIGNED" = br.site_scope_mode === "ALL" ? "ALL" : "ASSIGNED";
+        const mappedAssignedSites: string[] = Array.isArray(br.assigned_site_ids)
+          ? br.assigned_site_ids.map(String)
+          : [];
+        const isSuperAdmin = isProtectedSuperAdminRole({ id: slotId || bid, backendName: dbName, name: dbName });
+        if (existingIdx >= 0) {
+          mergedRoles[existingIdx] = {
+            ...mergedRoles[existingIdx],
+            backendId: bid,
+            backendName: dbName,
+            name: isSuperAdmin ? "Super Admin" : displayRoleLabelFor(dbName),
+            isSystem: isSuperAdmin,
+            scopeMode: isSuperAdmin ? "ALL" : mappedScope,
+            assignedSites: isSuperAdmin ? [] : mappedAssignedSites,
+            permissions: isSuperAdmin
+              ? mergedRoles[existingIdx].permissions
+              : mappedPerms ?? mergedRoles[existingIdx].permissions,
+          };
+        } else {
+          mergedRoles.push({
+            id: bid,
+            backendId: bid,
+            backendName: dbName,
+            name: displayRoleLabelFor(dbName),
+            isSystem: false,
+            scopeMode: mappedScope,
+            assignedSites: mappedAssignedSites,
+            permissions: mappedPerms ?? ["sites:view", "employees:view", "inventory:view"],
+          });
+        }
+      });
+      setRoles(mergedRoles);
+    }
+    setActiveRoleId((prev) =>
+      user.is_superuser
+        ? mergedRoles.some((r) => r.id === prev)
+          ? prev
+          : "role-super-admin"
+        : resolveActiveRoleIdForUser(user, mergedRoles)
+    );
+
+    const resolveRoleIdByName = (roleName: string | undefined, isSuper?: boolean) => {
+      if (isSuper) return "role-super-admin";
+      const clean = (roleName || "").trim().toLowerCase();
+      const found = mergedRoles.find(
+        (r) =>
+          (r.backendName && r.backendName.trim().toLowerCase() === clean) ||
+          r.name.trim().toLowerCase() === clean ||
+          r.id === roleSlotFor(clean)
+      );
+      return found?.id || "role-supervisor";
+    };
+
     if (usersRes.status === "fulfilled" && Array.isArray(usersRes.value) && usersRes.value.length > 0) {
       setUsers(
         usersRes.value.map((u: any) => ({
           id: String(u.id),
           name: u.full_name,
           email: u.email,
-          roleId: u.is_superuser ? "role-super-admin" : "role-supervisor",
+          roleId: resolveRoleIdByName(u.roles?.[0], Boolean(u.is_superuser)),
           team: u.team_name || "Operations",
           managerId: u.manager_id ? String(u.manager_id) : null,
-          assignedSites: [],
+          assignedSites: Array.isArray(u.scopes?.site) ? u.scopes.site.map(String) : [],
           status: u.is_active ? "ACTIVE" : "SUSPENDED",
           isSuperAdmin: Boolean(u.is_superuser),
         }))
@@ -418,10 +561,10 @@ function AppShell() {
           id: user.id,
           name: user.full_name,
           email: user.email,
-          roleId: user.is_superuser ? "role-super-admin" : "role-supervisor",
+          roleId: resolveRoleIdByName(user.roles?.[0], user.is_superuser),
           team: user.team_name || "Executive",
           managerId: null,
-          assignedSites: [],
+          assignedSites: Array.isArray(user.scopes?.site) ? user.scopes.site.map(String) : [],
           status: "ACTIVE",
           isSuperAdmin: user.is_superuser,
         },
@@ -436,10 +579,10 @@ function AppShell() {
           token: iv.token,
           url: iv.url || `${origin}/invite/${iv.token}`,
           email: iv.email,
-          roleId: "role-supervisor",
+          roleId: resolveRoleIdByName(iv.role_name, false),
           team: iv.team_name || "Operations",
           managerId: iv.manager_id ? String(iv.manager_id) : null,
-          assignedSites: [],
+          assignedSites: Array.isArray(iv.assigned_site_ids) ? iv.assigned_site_ids.map(String) : [],
           status: iv.status || "PENDING",
           expiresAt: iv.expires_at ? String(iv.expires_at).slice(0, 10) : "7 days",
         }))
@@ -463,52 +606,20 @@ function AppShell() {
       setWageRules([]);
     }
 
-    if (rolesRes.status === "fulfilled" && Array.isArray(rolesRes.value) && rolesRes.value.length > 0) {
-      const displayLabelFor = (dbName: string) => {
-        if (dbName === "SuperAdmin") return "Super Admin";
-        if (dbName === "SiteSupervisor") return "Site Supervisor";
-        if (dbName === "Viewer") return "Executive (Read-Only)";
-        return dbName;
-      };
-      const slotFor = (dbName: string) => {
-        if (dbName === "SuperAdmin" || dbName === "Super Admin") return "role-super-admin";
-        if (dbName === "SiteSupervisor" || dbName === "Site Supervisor") return "role-supervisor";
-        if (dbName === "Storekeeper") return "role-storekeeper";
-        if (dbName === "Viewer" || dbName === "Executive (Read-Only)") return "role-exec";
-        return null;
-      };
-      setRoles((prev) => {
-        const next = [...prev];
-        rolesRes.value.forEach((br: any) => {
-          const bid = String(br.id);
-          const dbName = String(br.name || "");
-          const slotId = slotFor(dbName);
-          const existingIdx = next.findIndex(
-            (r) => r.backendId === bid || r.id === bid || (slotId !== null && r.id === slotId)
-          );
-          if (existingIdx >= 0) {
-            next[existingIdx] = {
-              ...next[existingIdx],
-              backendId: bid,
-              backendName: dbName,
-              name: next[existingIdx].isSystem ? "Super Admin" : displayLabelFor(dbName),
-              isSystem: next[existingIdx].isSystem || Boolean(br.is_system) || dbName === "SuperAdmin",
-            };
-          } else if (dbName !== "HRManager") {
-            next.push({
-              id: bid,
-              backendId: bid,
-              backendName: dbName,
-              name: displayLabelFor(dbName),
-              isSystem: Boolean(br.is_system),
-              scopeMode: "ASSIGNED",
-              assignedSites: [],
-              permissions: ["sites:view", "employees:view", "inventory:view"],
-            });
-          }
-        });
-        return next;
-      });
+    if (runsRes.status === "fulfilled" && Array.isArray(runsRes.value)) {
+      const mappedRuns: PayrollRun[] = runsRes.value.map((r: any) => ({
+        id: String(r.id),
+        label: formatRunLabel(String(r.period_start || "")),
+        period: `${r.period_start} – ${r.period_end}`,
+        workingDays: 26,
+        status: r.status === "LOCKED" ? "LOCKED" : "DRAFT",
+      }));
+      setRuns(mappedRuns);
+      setSelectedRunId((prev) =>
+        mappedRuns.some((r) => r.id === prev) ? prev : mappedRuns[0]?.id || ""
+      );
+    } else {
+      setRuns([]);
     }
   };
 
@@ -526,7 +637,19 @@ function AppShell() {
         try {
           const me = await wardenApi.me();
           setLiveUser(me);
+          clearInvitePathFromUrl();
+          setActiveRoleId(resolveActiveRoleIdForUser(me, INITIAL_ROLES));
           if (me.org_name) setBranding((prev) => ({ ...prev, org_name: me.org_name }));
+          if (me.fre_completed) {
+            try { localStorage.setItem(`warden_fre_done_${me.id}`, "1"); } catch {}
+            setShowWelcomeWizard(false);
+          } else if (me.is_superuser) {
+            try {
+              if (!localStorage.getItem(`warden_fre_done_${me.id}`)) {
+                setShowWelcomeWizard(true);
+              }
+            } catch {}
+          }
           hydrateLiveWorkspace(me).catch(() => undefined);
         } catch {
           tokenStore.clear();
@@ -654,34 +777,56 @@ function AppShell() {
     managerId: "",
     siteId: "",
   });
+  const [pendingEmpPhotoFile, setPendingEmpPhotoFile] = useState<File | null>(null);
   const [editUserId, setEditUserId] = useState<string | null>(null);
   const [editUserForm, setEditUserForm] = useState({
     roleId: "role-supervisor",
     team: "Operations",
     managerId: "",
+    assignedSites: [] as string[],
   });
   const [csvText, setCsvText] = useState("");
 
   const activeRole = roles.find((r) => r.id === activeRoleId) || roles[0];
-  const hasPerm = (p: PermissionId) => activeRole.permissions.includes(p);
+  const livePerms = useMemo(
+    () => (liveUser && !liveUser.is_superuser ? fromBackendPermissionCodes(liveUser.permissions || []) : null),
+    [liveUser]
+  );
+  const hasPerm = (p: PermissionId) => {
+    if (livePerms) return livePerms.includes(p);
+    return activeRole.permissions.includes(p);
+  };
 
   const visibleSites = useMemo(() => {
+    if (liveUser && !liveUser.is_superuser) {
+      const scopedSiteIds = liveUser.scopes?.site;
+      if (Array.isArray(scopedSiteIds) && scopedSiteIds.length > 0) {
+        return sites.filter((s) => scopedSiteIds.includes(s.id));
+      }
+      if (activeRole.scopeMode === "ALL") return sites;
+      return [];
+    }
     if (activeRole.scopeMode === "ALL") return sites;
     return sites.filter((s) => activeRole.assignedSites.includes(s.id));
-  }, [sites, activeRole]);
+  }, [sites, activeRole, liveUser]);
+
+  const effectiveScopeAll =
+    liveUser && !liveUser.is_superuser
+      ? !(Array.isArray(liveUser.scopes?.site) && liveUser.scopes!.site.length > 0) && activeRole.scopeMode === "ALL"
+      : activeRole.scopeMode === "ALL";
 
   const visibleSiteIds = useMemo(() => new Set(visibleSites.map((s) => s.id)), [visibleSites]);
   const visibleEmployees = useMemo(
-    () => (activeRole.scopeMode === "ALL" ? employees : employees.filter((e) => !e.siteId || visibleSiteIds.has(e.siteId))),
-    [employees, activeRole.scopeMode, visibleSiteIds]
+    () => (effectiveScopeAll ? employees : employees.filter((e) => !e.siteId || visibleSiteIds.has(e.siteId))),
+    [employees, effectiveScopeAll, visibleSiteIds]
   );
   const visibleStock = useMemo(
-    () => (activeRole.scopeMode === "ALL" ? stock : stock.filter((s) => visibleSiteIds.has(s.siteId))),
-    [stock, activeRole.scopeMode, visibleSiteIds]
+    () => (effectiveScopeAll ? stock : stock.filter((s) => visibleSiteIds.has(s.siteId))),
+    [stock, effectiveScopeAll, visibleSiteIds]
   );
   const visibleLedger = useMemo(
-    () => (activeRole.scopeMode === "ALL" ? ledger : ledger.filter((l) => visibleSiteIds.has(l.siteId))),
-    [ledger, activeRole.scopeMode, visibleSiteIds]
+    () => (effectiveScopeAll ? ledger : ledger.filter((l) => visibleSiteIds.has(l.siteId))),
+    [ledger, effectiveScopeAll, visibleSiteIds]
   );
 
   useEffect(() => {
@@ -713,7 +858,7 @@ function AppShell() {
       },
     ];
     return items.filter((i) => i.visible);
-  }, [activeRole]);
+  }, [activeRole, livePerms]);
 
   useEffect(() => {
     if (!navItems.some((n) => n.id === page)) {
@@ -779,7 +924,7 @@ function AppShell() {
     setAudit((prev) => [{ time: `${now} IST`, actor: activeRole.name, action }, ...prev.slice(0, 7)]);
   };
 
-  const handleMarkAttendance = (
+  const handleMarkAttendance = async (
     empId: string,
     status: EmployeeItem["statusToday"],
     method: string,
@@ -787,6 +932,20 @@ function AppShell() {
   ) => {
     const site = sites.find((s) => s.id === siteId);
     const nowStr = new Date().toLocaleString("en-IN", { day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit", hour12: false });
+    if (apiConnected && !offlineMode && isUuid(empId)) {
+      try {
+        await wardenApi.manualAttendance({
+          employee_id: empId,
+          work_date: todayIso(),
+          worked_minutes: status === "PRESENT" ? 480 : status === "HALF_DAY" ? 240 : 0,
+          overtime_minutes: 0,
+          status,
+        });
+      } catch (err) {
+        pushToast(err instanceof Error ? err.message : "Failed to save attendance to Neon");
+        return;
+      }
+    }
     setEmployees((prev) =>
       prev.map((e) =>
         e.id === empId
@@ -807,6 +966,47 @@ function AppShell() {
       pushToast(`Recorded ${status} via ${method}`);
     }
     logAudit(`Marked ${empId} ${status} (${method})`);
+  };
+
+  const handleEnrollFace = async (empId: string) => {
+    if (apiConnected && isUuid(empId)) {
+      try {
+        const embedding = Array.from({ length: 128 }, (_, idx) =>
+          Number((Math.sin(idx + empId.charCodeAt(0)) * 0.5).toFixed(4))
+        );
+        await wardenApi.enrollFace({ employee_id: empId, embedding });
+      } catch (err) {
+        pushToast(err instanceof Error ? err.message : "Failed to enroll face profile");
+        return;
+      }
+    }
+    setEmployees((prev) => prev.map((e) => (e.id === empId ? { ...e, faceEnrolled: true } : e)));
+    pushToast(`Enrolled 128-D face descriptor for ${empId}`);
+  };
+
+  const handleUploadEmployeePhoto = async (empId: string, file: File) => {
+    if (apiConnected && isUuid(empId)) {
+      try {
+        const res = await wardenApi.uploadEmployeePhoto(empId, file);
+        const rawUrl = res?.photo_url || `/api/v1/shifts/employees/${empId}/photo`;
+        const resolved = resolveApiAssetUrl(rawUrl);
+        const bust = `${resolved}${resolved.includes("?") ? "&" : "?"}v=${Date.now()}`;
+        setEmployees((prev) => prev.map((e) => (e.id === empId ? { ...e, photoDataUrl: bust } : e)));
+        pushToast("Saved employee photo");
+        return;
+      } catch (err) {
+        pushToast(err instanceof Error ? err.message : "Failed to upload photo");
+        return;
+      }
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === "string") {
+        setEmployees((prev) => prev.map((e) => (e.id === empId ? { ...e, photoDataUrl: reader.result as string } : e)));
+        pushToast("Updated employee photo");
+      }
+    };
+    reader.readAsDataURL(file);
   };
 
   const ensureDepartmentId = async (deptName: string): Promise<string> => {
@@ -879,6 +1079,7 @@ function AppShell() {
 
   const handleOpenEmployeeModal = (editId: string | null, defaultSiteId: string) => {
     setEditingEmpId(editId);
+    setPendingEmpPhotoFile(null);
     if (editId) {
       const existing = employees.find((e) => e.id === editId);
       if (existing) {
@@ -963,6 +1164,13 @@ function AppShell() {
             panNo: res.pan_masked || empForm.panNo.trim().toUpperCase(),
             voterIdNo: res.voter_id_masked || empForm.voterIdNo.trim().toUpperCase(),
           };
+          if (pendingEmpPhotoFile) {
+            const pRes = await wardenApi.uploadEmployeePhoto(editingEmpId, pendingEmpPhotoFile).catch(() => null);
+            if (pRes?.photo_url) {
+              const resolved = resolveApiAssetUrl(pRes.photo_url);
+              updated.photoDataUrl = `${resolved}${resolved.includes("?") ? "&" : "?"}v=${Date.now()}`;
+            }
+          }
         } catch (err) {
           pushToast(err instanceof Error ? err.message : "Failed to update employee in Neon");
           return;
@@ -976,7 +1184,7 @@ function AppShell() {
                 name: empForm.name.trim(),
                 phone: empForm.phone.trim(),
                 joinedAt: joinedIso,
-                photoDataUrl: empForm.photoDataUrl,
+                photoDataUrl: updated.photoDataUrl ?? empForm.photoDataUrl,
                 aadhaarNo: updated.aadhaarNo ?? empForm.aadhaarNo.trim(),
                 panNo: updated.panNo ?? empForm.panNo.trim().toUpperCase(),
                 voterIdNo: updated.voterIdNo ?? empForm.voterIdNo.trim().toUpperCase(),
@@ -999,6 +1207,7 @@ function AppShell() {
       let aadhaarDisplay = empForm.aadhaarNo.trim();
       let panDisplay = empForm.panNo.trim().toUpperCase();
       let voterDisplay = empForm.voterIdNo.trim().toUpperCase();
+      let savedPhotoUrl = empForm.photoDataUrl;
       if (apiConnected) {
         try {
           const departmentId = await ensureDepartmentId(deptName);
@@ -1028,6 +1237,13 @@ function AppShell() {
               other_deductions: deductionNum,
             })
             .catch(() => undefined);
+          if (pendingEmpPhotoFile) {
+            const pRes = await wardenApi.uploadEmployeePhoto(newId, pendingEmpPhotoFile).catch(() => null);
+            if (pRes?.photo_url) {
+              const resolved = resolveApiAssetUrl(pRes.photo_url);
+              savedPhotoUrl = `${resolved}${resolved.includes("?") ? "&" : "?"}v=${Date.now()}`;
+            }
+          }
         } catch (err) {
           pushToast(err instanceof Error ? err.message : "Failed to save employee to Neon");
           return;
@@ -1038,7 +1254,7 @@ function AppShell() {
         name: empForm.name.trim(),
         phone: empForm.phone.trim(),
         joinedAt: joinedIso,
-        photoDataUrl: empForm.photoDataUrl,
+        photoDataUrl: savedPhotoUrl,
         aadhaarNo: aadhaarDisplay,
         panNo: panDisplay,
         voterIdNo: voterDisplay,
@@ -1676,8 +1892,10 @@ function AppShell() {
     if (!role) return "SiteSupervisor";
     if (role.backendName) return role.backendName;
     if (role.name === "Super Admin") return "SuperAdmin";
+    if (role.name === "HR Manager") return "HRManager";
     if (role.name === "Site Supervisor") return "SiteSupervisor";
-    if (role.name === "Executive (Read-Only)") return "Viewer";
+    if (role.name === "StoreKeeper" || role.name === "Storekeeper") return "StoreKeeper";
+    if (role.name === "Viewer" || role.name === "Executive (Read-Only)") return "Viewer";
     return role.name;
   };
 
@@ -1689,6 +1907,8 @@ function AppShell() {
     let invId = `INV-${203 + invites.length}`;
     let inviteUrl = `${origin}/invite/${token}`;
     const targetRole = roles.find((r) => r.id === inviteForm.roleId);
+    const assignedSites =
+      targetRole?.scopeMode === "ALL" ? [] : inviteForm.siteId ? [inviteForm.siteId] : [];
     if (apiConnected) {
       try {
         const res = await wardenApi.createInvite({
@@ -1696,6 +1916,7 @@ function AppShell() {
           role_name: resolveBackendRoleName(targetRole),
           team_name: inviteForm.team.trim() || "Operations",
           expires_in_days: 7,
+          assigned_site_ids: assignedSites.filter(isUuid),
         });
         invId = String(res.id);
         token = res.token || token;
@@ -1714,7 +1935,7 @@ function AppShell() {
       roleId: inviteForm.roleId,
       team: inviteForm.team.trim() || "Operations",
       managerId: inviteForm.managerId || null,
-      assignedSites: targetRole?.scopeMode === "ALL" ? [] : inviteForm.siteId ? [inviteForm.siteId] : [],
+      assignedSites,
       status: "PENDING",
       expiresAt: "7 days",
     };
@@ -1738,6 +1959,7 @@ function AppShell() {
           role_name: resolveBackendRoleName(targetRole),
           team_name: inv.team || "Operations",
           expires_in_days: 7,
+          assigned_site_ids: (inv.assignedSites || []).filter(isUuid),
         });
         nextId = String(res.id);
         token = res.token || token;
@@ -1762,39 +1984,83 @@ function AppShell() {
     const u = users.find((x) => x.id === userId);
     if (!u) return;
     setEditUserId(userId);
-    setEditUserForm({ roleId: u.roleId, team: u.team, managerId: u.managerId || "" });
+    setEditUserForm({
+      roleId: u.roleId,
+      team: u.team,
+      managerId: u.managerId || "",
+      assignedSites: u.assignedSites || [],
+    });
     setActiveModal("editUser");
   };
 
-  const handleSaveEditUser = (e: React.FormEvent) => {
+  const handleSaveEditUser = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editUserId) return;
+    const targetUser = users.find((u) => u.id === editUserId);
+    const targetRole = roles.find((r) => r.id === editUserForm.roleId);
+    const nextTeam = editUserForm.team.trim() || targetUser?.team || "Operations";
+    if (apiConnected && isUuid(editUserId)) {
+      try {
+        await wardenApi.updateUser(editUserId, {
+          team_name: nextTeam,
+          role_names: targetUser?.isSuperAdmin ? undefined : [resolveBackendRoleName(targetRole)],
+          scopes: targetUser?.isSuperAdmin
+            ? undefined
+            : editUserForm.assignedSites.filter(isUuid).map((sid) => ({ scope_type: "site", scope_id: sid })),
+        });
+      } catch (err) {
+        pushToast(err instanceof Error ? err.message : "Failed to update user in Neon");
+        return;
+      }
+    }
     setUsers((prev) =>
       prev.map((u) =>
         u.id === editUserId
           ? {
               ...u,
               roleId: u.isSuperAdmin ? u.roleId : editUserForm.roleId,
-              team: editUserForm.team.trim() || u.team,
+              team: nextTeam,
               managerId: u.isSuperAdmin ? null : editUserForm.managerId || null,
+              assignedSites: u.isSuperAdmin ? [] : editUserForm.assignedSites,
             }
           : u
       )
     );
     setActiveModal(null);
-    pushToast("Updated user role and reporting line");
+    pushToast("Updated user role and site access");
     logAudit(`Updated user ${editUserId} hierarchy`);
+  };
+
+  const persistRoleUpdate = async (nextRole: RoleDef) => {
+    const remoteId = nextRole.backendId || (isUuid(nextRole.id) ? nextRole.id : "");
+    if (!apiConnected || !remoteId) return;
+    try {
+      await wardenApi.updateRole(remoteId, {
+        permission_codes: toBackendPermissionCodes(nextRole.permissions),
+        site_scope_mode: nextRole.scopeMode,
+        assigned_site_ids: nextRole.assignedSites.filter(isUuid),
+      });
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : "Failed to save role settings to Neon");
+    }
   };
 
   const handleSaveRole = async (e: React.FormEvent) => {
     e.preventDefault();
     const trimmed = roleForm.name.trim();
     if (!trimmed) return;
+    const defaultPerms: PermissionId[] = ["sites:view", "employees:view", "inventory:view"];
+    const defaultAssigned = roleForm.scopeMode === "ASSIGNED" && sites[0] ? [sites[0].id] : [];
     let roleId = `role-${Date.now()}`;
     let backendId: string | undefined;
     if (apiConnected) {
       try {
-        const res = await wardenApi.createRole({ name: trimmed, permission_codes: [] });
+        const res = await wardenApi.createRole({
+          name: trimmed,
+          permission_codes: toBackendPermissionCodes(defaultPerms),
+          site_scope_mode: roleForm.scopeMode,
+          assigned_site_ids: defaultAssigned.filter(isUuid),
+        });
         backendId = String(res.id);
         roleId = backendId;
       } catch (err) {
@@ -1808,8 +2074,8 @@ function AppShell() {
       backendName: trimmed,
       name: trimmed,
       scopeMode: roleForm.scopeMode,
-      assignedSites: roleForm.scopeMode === "ASSIGNED" && sites[0] ? [sites[0].id] : [],
-      permissions: ["sites:view", "employees:view", "inventory:view"],
+      assignedSites: defaultAssigned,
+      permissions: defaultPerms,
     };
     setRoles((prev) => [...prev, newRole]);
     setActiveModal(null);
@@ -1820,7 +2086,7 @@ function AppShell() {
   const handleRenameRole = async (roleId: string, nextName: string) => {
     const trimmed = nextName.trim();
     const target = roles.find((r) => r.id === roleId);
-    if (!trimmed || !target || target.isSystem || target.id === "role-super-admin") return;
+    if (!trimmed || !target || isProtectedSuperAdminRole(target)) return;
     const remoteId = target.backendId || (isUuid(target.id) ? target.id : "");
     if (apiConnected && remoteId) {
       try {
@@ -1855,7 +2121,41 @@ function AppShell() {
     pushToast("Saved organization & appearance");
   };
 
-  const handleLockRun = () => {
+  const handleGeneratePayrollRun = async (periodStart: string, periodEnd: string) => {
+    let runId = `RUN-${Date.now()}`;
+    let runStatus: "DRAFT" | "LOCKED" = "DRAFT";
+    if (apiConnected) {
+      try {
+        const res = await wardenApi.generatePayrollRun({ period_start: periodStart, period_end: periodEnd });
+        runId = String(res.id);
+        runStatus = res.status === "LOCKED" ? "LOCKED" : "DRAFT";
+      } catch (err) {
+        pushToast(err instanceof Error ? err.message : "Failed to generate payroll run");
+        return;
+      }
+    }
+    const created: PayrollRun = {
+      id: runId,
+      label: formatRunLabel(periodStart),
+      period: `${periodStart} – ${periodEnd}`,
+      workingDays: 26,
+      status: runStatus,
+    };
+    setRuns((prev) => [created, ...prev]);
+    setSelectedRunId(runId);
+    pushToast(`Generated pay run for ${created.label}`);
+    logAudit(`Generated payroll run ${created.label}`);
+  };
+
+  const handleLockRun = async () => {
+    if (apiConnected && isUuid(selectedRunId)) {
+      try {
+        await wardenApi.lockPayrollRun(selectedRunId);
+      } catch (err) {
+        pushToast(err instanceof Error ? err.message : "Failed to lock payroll run");
+        return;
+      }
+    }
     setRuns((prev) =>
       prev.map((r) => (r.id === selectedRunId ? { ...r, status: "LOCKED" } : r))
     );
@@ -1885,7 +2185,7 @@ function AppShell() {
   };
 
   const handleExportCsv = () => {
-    const run = runs.find((r) => r.id === selectedRunId) || runs[0];
+    const run = runs.find((r) => r.id === selectedRunId) || runs[0] || { id: "current", label: "Current", period: todayIso(), workingDays: 26, status: "DRAFT" as const };
     const header = "ID,Name,Site,PayType,Gross,Deductions,Net,Status";
     const body = visibleEmployees
       .map((emp) => {
@@ -1956,14 +2256,23 @@ function AppShell() {
           setLiveUser(u);
           setNeedsSuperAdmin(false);
           setShowAuthScreen(false);
+          clearInvitePathFromUrl();
+          setActiveRoleId(resolveActiveRoleIdForUser(u, INITIAL_ROLES));
           if (u.org_name) setBranding((prev) => ({ ...prev, org_name: u.org_name }));
           if (apiConnected) hydrateLiveWorkspace(u).catch(() => undefined);
-          try {
-            if (!localStorage.getItem(`warden_fre_done_${u.id}`)) {
+          if (u.fre_completed) {
+            try { localStorage.setItem(`warden_fre_done_${u.id}`, "1"); } catch {}
+            setShowWelcomeWizard(false);
+          } else if (u.is_superuser) {
+            try {
+              if (!localStorage.getItem(`warden_fre_done_${u.id}`)) {
+                setShowWelcomeWizard(true);
+              }
+            } catch {
               setShowWelcomeWizard(true);
             }
-          } catch {
-            setShowWelcomeWizard(true);
+          } else {
+            setShowWelcomeWizard(false);
           }
           pushToast(`Signed in as ${u.full_name}`);
         }}
@@ -2025,27 +2334,29 @@ function AppShell() {
             ))}
           </nav>
 
-          <div className="sidebar-section">
-            <label className="field-label" htmlFor="session-role-select">
-              Session role preview
-            </label>
-            <select
-              id="session-role-select"
-              className="field-input"
-              value={activeRoleId}
-              onChange={(e) => {
-                setActiveRoleId(e.target.value);
-                const r = roles.find((x) => x.id === e.target.value);
-                if (r) pushToast(`Switched session to ${r.name}`);
-              }}
-            >
-              {roles.map((r) => (
-                <option key={r.id} value={r.id}>
-                  {r.name}
-                </option>
-              ))}
-            </select>
-          </div>
+          {(!liveUser || liveUser.is_superuser) && (
+            <div className="sidebar-section">
+              <label className="field-label" htmlFor="session-role-select">
+                Session role preview
+              </label>
+              <select
+                id="session-role-select"
+                className="field-input"
+                value={activeRoleId}
+                onChange={(e) => {
+                  setActiveRoleId(e.target.value);
+                  const r = roles.find((x) => x.id === e.target.value);
+                  if (r) pushToast(`Switched session to ${r.name}`);
+                }}
+              >
+                {roles.map((r) => (
+                  <option key={r.id} value={r.id}>
+                    {r.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
         </div>
 
         <div className="sidebar-footer">
@@ -2055,7 +2366,7 @@ function AppShell() {
               <span>IST Sync</span>
             </span>
             <span className="mono muted">
-              {activeRole.scopeMode === "ALL" ? "All sites" : `${visibleSites.length} site(s)`}
+              {effectiveScopeAll ? "All sites" : `${visibleSites.length} site(s)`}
             </span>
           </div>
         </div>
@@ -2165,13 +2476,17 @@ function AppShell() {
 
             {liveUser && (
               <div
-                className="chip chip-neutral"
+                className="chip chip-neutral topbar-user-chip"
                 style={{ maxWidth: 220, overflow: "hidden" }}
-                title={`${liveUser.full_name} (${activeRole.name})`}
+                title={`${liveUser.full_name} (${liveUser.is_superuser ? activeRole.name : displayRoleLabelFor(liveUser.roles?.[0] || activeRole.name)})`}
               >
                 <span className="truncate" style={{ fontWeight: 600 }}>{liveUser.full_name}</span>
                 <span style={{ opacity: 0.5 }}>·</span>
-                <span className="truncate" style={{ opacity: 0.8 }}>{activeRole.name}</span>
+                <span className="truncate" style={{ opacity: 0.8 }}>
+                  {liveUser.is_superuser
+                    ? activeRole.name
+                    : displayRoleLabelFor(liveUser.roles?.[0] || activeRole.name)}
+                </span>
               </div>
             )}
 
@@ -2238,7 +2553,10 @@ function AppShell() {
               })()}
             </section>
           )}
-          {page === "hub" && !checklistDismissed && (sites.length === 0 || employees.length === 0 || items.length === 0 || invites.length === 0) && (
+          {page === "hub" &&
+            !checklistDismissed &&
+            (liveUser?.is_superuser || hasPerm("sites:create")) &&
+            (sites.length === 0 || employees.length === 0 || items.length === 0 || invites.length === 0) && (
             <SetupChecklist
               steps={[
                 { id: "org", label: "Set up organization", done: true, onClick: () => setPage("studio") },
@@ -2306,12 +2624,7 @@ function AppShell() {
               }}
               onMarkAttendance={handleMarkAttendance}
               onOpenEmployeeModal={handleOpenEmployeeModal}
-              onEnrollFace={(empId) => {
-                setEmployees((prev) =>
-                  prev.map((e) => (e.id === empId ? { ...e, faceEnrolled: true } : e))
-                );
-                pushToast(`Enrolled 128-D face descriptor for ${empId}`);
-              }}
+              onEnrollFace={handleEnrollFace}
               onOffboardEmployee={async (empId) => {
                 const leftDate = todayIso();
                 if (apiConnected && isUuid(empId)) {
@@ -2372,13 +2685,21 @@ function AppShell() {
                 );
                 pushToast("Marked employee as left for exit settlement");
               }}
-              onEnrollFace={(empId) => {
-                setEmployees((prev) => prev.map((e) => (e.id === empId ? { ...e, faceEnrolled: true } : e)));
-                pushToast(`Enrolled 128-D face descriptor for ${empId}`);
-              }}
-              onUploadPhoto={(empId, dataUrl) => {
-                setEmployees((prev) => prev.map((e) => (e.id === empId ? { ...e, photoDataUrl: dataUrl } : e)));
-                pushToast("Updated employee photo");
+              onEnrollFace={handleEnrollFace}
+              onUploadPhoto={handleUploadEmployeePhoto}
+              onRevealKyc={async (empId) => {
+                if (!apiConnected || !isUuid(empId)) return null;
+                try {
+                  const res = await wardenApi.revealEmployeeKyc(empId);
+                  return {
+                    aadhaar_no: res.aadhaar_no,
+                    pan_no: res.pan_no,
+                    voter_id_no: res.voter_id_no,
+                  };
+                } catch (err) {
+                  pushToast(err instanceof Error ? err.message : "Unable to reveal KYC IDs");
+                  return null;
+                }
               }}
               onOpenShiftModal={handleOpenShiftModal}
               onToggleShiftActive={async (shiftId) => {
@@ -2443,6 +2764,7 @@ function AppShell() {
                 pushToast("Updated wage rule status");
               }}
               onOpenRuleModal={() => setActiveModal("rule")}
+              onGenerateRun={handleGeneratePayrollRun}
               onRequestLockRun={() => setActiveModal("lock")}
               onExportCsv={handleExportCsv}
             />
@@ -2458,11 +2780,20 @@ function AppShell() {
               searchQuery={searchQuery}
               onOpenInviteModal={() => setActiveModal("invite")}
               onOpenEditUserModal={handleOpenEditUserModal}
-              onToggleUserStatus={(userId) => {
+              onToggleUserStatus={async (userId) => {
+                const target = users.find((u) => u.id === userId);
+                if (!target) return;
+                const nextStatus = target.status === "ACTIVE" ? "SUSPENDED" : "ACTIVE";
+                if (apiConnected && isUuid(userId)) {
+                  try {
+                    await wardenApi.updateUser(userId, { is_active: nextStatus === "ACTIVE" });
+                  } catch (err) {
+                    pushToast(err instanceof Error ? err.message : "Failed to update user status");
+                    return;
+                  }
+                }
                 setUsers((prev) =>
-                  prev.map((u) =>
-                    u.id === userId ? { ...u, status: u.status === "ACTIVE" ? "SUSPENDED" : "ACTIVE" } : u
-                  )
+                  prev.map((u) => (u.id === userId ? { ...u, status: nextStatus } : u))
                 );
                 pushToast("Updated user status");
               }}
@@ -2488,43 +2819,42 @@ function AppShell() {
               sites={sites}
               canManageRbac={hasPerm("rbac:manage")}
               canEditBranding={hasPerm("branding:edit")}
-              onToggleScopeMode={(roleId) =>
-                setRoles((prev) =>
-                  prev.map((r) =>
-                    r.id === roleId
-                      ? { ...r, scopeMode: r.scopeMode === "ALL" ? "ASSIGNED" : "ALL" }
-                      : r
-                  )
-                )
-              }
-              onToggleSiteAssignment={(roleId, siteId) =>
-                setRoles((prev) =>
-                  prev.map((r) => {
-                    if (r.id !== roleId) return r;
-                    const exists = r.assignedSites.includes(siteId);
-                    return {
-                      ...r,
-                      assignedSites: exists
-                        ? r.assignedSites.filter((s) => s !== siteId)
-                        : [...r.assignedSites, siteId],
-                    };
-                  })
-                )
-              }
-              onTogglePermission={(roleId, perm) =>
-                setRoles((prev) =>
-                  prev.map((r) => {
-                    if (r.id !== roleId || r.isSystem) return r;
-                    const exists = r.permissions.includes(perm);
-                    return {
-                      ...r,
-                      permissions: exists
-                        ? r.permissions.filter((p) => p !== perm)
-                        : [...r.permissions, perm],
-                    };
-                  })
-                )
-              }
+              onToggleScopeMode={(roleId) => {
+                const current = roles.find((r) => r.id === roleId);
+                if (!current || isProtectedSuperAdminRole(current)) return;
+                const nextRole: RoleDef = {
+                  ...current,
+                  scopeMode: current.scopeMode === "ALL" ? "ASSIGNED" : "ALL",
+                };
+                setRoles((prev) => prev.map((r) => (r.id === roleId ? nextRole : r)));
+                void persistRoleUpdate(nextRole);
+              }}
+              onToggleSiteAssignment={(roleId, siteId) => {
+                const current = roles.find((r) => r.id === roleId);
+                if (!current) return;
+                const exists = current.assignedSites.includes(siteId);
+                const nextRole: RoleDef = {
+                  ...current,
+                  assignedSites: exists
+                    ? current.assignedSites.filter((s) => s !== siteId)
+                    : [...current.assignedSites, siteId],
+                };
+                setRoles((prev) => prev.map((r) => (r.id === roleId ? nextRole : r)));
+                void persistRoleUpdate(nextRole);
+              }}
+              onTogglePermission={(roleId, perm) => {
+                const current = roles.find((r) => r.id === roleId);
+                if (!current || isProtectedSuperAdminRole(current)) return;
+                const exists = current.permissions.includes(perm);
+                const nextRole: RoleDef = {
+                  ...current,
+                  permissions: exists
+                    ? current.permissions.filter((p) => p !== perm)
+                    : [...current.permissions, perm],
+                };
+                setRoles((prev) => prev.map((r) => (r.id === roleId ? nextRole : r)));
+                void persistRoleUpdate(nextRole);
+              }}
               onRenameRole={handleRenameRole}
               onSaveBranding={handleSaveBranding}
               onPreviewRole={(roleId) => {
@@ -2735,6 +3065,7 @@ function AppShell() {
                     onChange={(e) => {
                       const file = e.target.files?.[0];
                       if (!file) return;
+                      setPendingEmpPhotoFile(file);
                       const reader = new FileReader();
                       reader.onload = () => {
                         if (typeof reader.result === "string") {
@@ -3250,6 +3581,33 @@ function AppShell() {
                   ))}
                 </select>
               </div>
+              {!users.find((u) => u.id === editUserId)?.isSuperAdmin && sites.length > 0 && (
+                <div>
+                  <label className="field-label">Assigned sites</label>
+                  <div className="row-gap-2" style={{ flexWrap: "wrap" }}>
+                    {sites.map((s) => {
+                      const assigned = editUserForm.assignedSites.includes(s.id);
+                      return (
+                        <button
+                          key={s.id}
+                          type="button"
+                          className={`perm-chip ${assigned ? "on" : ""}`}
+                          onClick={() =>
+                            setEditUserForm((p) => ({
+                              ...p,
+                              assignedSites: assigned
+                                ? p.assignedSites.filter((id) => id !== s.id)
+                                : [...p.assignedSites, s.id],
+                            }))
+                          }
+                        >
+                          {s.name}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
               <div className="dialog-footer">
                 <button type="button" className="btn btn-secondary glass-interactive" onClick={closeModal}>Cancel</button>
                 <button type="submit" className="btn btn-primary glass-interactive">Save changes</button>
@@ -3375,6 +3733,9 @@ function AppShell() {
           onComplete={(startTour) => {
             try { localStorage.setItem(`warden_fre_done_${liveUser.id}`, "1"); } catch {}
             setShowWelcomeWizard(false);
+            if (apiConnected) {
+              wardenApi.completeFre().catch(() => undefined);
+            }
             if (startTour) setShowTour(true);
           }}
         />

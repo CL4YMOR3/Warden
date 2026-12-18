@@ -16,7 +16,7 @@ from webauthn import verify_authentication_response, verify_registration_respons
 from app.core.audit import record_audit
 from app.core.config import settings
 from app.core.db import get_db
-from app.core.rbac import AuthContext, assert_scope_access, require_permission
+from app.core.rbac import AuthContext, assert_scope_access, assert_site_access, require_permission
 from app.modules.attendance.biometrics import find_best_face_match
 from app.modules.attendance.geofence import check_geofence
 from app.modules.attendance.models import (
@@ -88,6 +88,8 @@ async def create_work_site(
     auth: AuthContext = Depends(require_permission("attendance:write")),
     db: AsyncSession = Depends(get_db),
 ):
+    if auth.allowed_site_ids() is not None:
+        raise HTTPException(status_code=403, detail="Site-scoped roles cannot create new sites")
     site = WorkSite(**payload.model_dump())
     db.add(site)
     await db.flush()
@@ -107,10 +109,14 @@ async def create_work_site(
 
 @router.get("/sites", response_model=list[WorkSiteOut])
 async def list_work_sites(
-    _: AuthContext = Depends(require_permission("attendance:read")),
+    auth: AuthContext = Depends(require_permission("attendance:read")),
     db: AsyncSession = Depends(get_db),
 ):
-    return list((await db.execute(select(WorkSite).where(WorkSite.is_active.is_(True)))).scalars().all())
+    stmt = select(WorkSite).where(WorkSite.is_active.is_(True))
+    allowed = auth.allowed_site_ids()
+    if allowed is not None:
+        stmt = stmt.where(WorkSite.id.in_(allowed))
+    return list((await db.execute(stmt)).scalars().all())
 
 
 @router.post("/face/enroll")
@@ -124,6 +130,7 @@ async def enroll_face(
     if not emp:
         raise HTTPException(status_code=404, detail="Employee not found")
     assert_scope_access(auth, "department", emp.department_id)
+    assert_site_access(auth, emp.site_id)
 
     profile = (
         await db.execute(select(EmployeeFaceProfile).where(EmployeeFaceProfile.employee_id == emp.id))
@@ -580,6 +587,9 @@ async def list_attendance(
     allowed = auth.allowed_scope_ids("department")
     if allowed is not None:
         stmt = stmt.where(Employee.department_id.in_(allowed))
+    allowed_sites = auth.allowed_site_ids()
+    if allowed_sites is not None:
+        stmt = stmt.where(Employee.site_id.in_(allowed_sites))
     return list((await db.execute(stmt)).scalars().all())
 
 
@@ -593,6 +603,7 @@ async def upsert_manual_attendance(
     if not emp:
         raise HTTPException(status_code=404, detail="Employee not found")
     assert_scope_access(auth, "department", emp.department_id)
+    assert_site_access(auth, emp.site_id)
 
     rec = (
         await db.execute(

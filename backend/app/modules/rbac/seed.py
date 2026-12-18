@@ -68,10 +68,15 @@ async def seed() -> None:
         await db.flush()
 
         role_map: dict[str, Role] = {}
+        global_scope_roles = {"SuperAdmin", "HRManager", "Viewer"}
         for role_name, codes in ROLE_MATRIX.items():
             role = (await db.execute(select(Role).where(Role.name == role_name))).scalar_one_or_none()
             if not role:
-                role = Role(name=role_name, is_system=True)
+                role = Role(
+                    name=role_name,
+                    is_system=True,
+                    site_scope_mode="ALL" if role_name in global_scope_roles else "ASSIGNED",
+                )
                 db.add(role)
             role.permissions = [perm_map[c] for c in codes]
             role_map[role_name] = role

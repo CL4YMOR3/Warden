@@ -75,10 +75,14 @@ async def toggle_wage_rule(
 
 @router.get("/wage-profiles", response_model=list[WageProfileOut])
 async def list_wage_profiles(
-    _: AuthContext = Depends(require_permission("payroll:read")),
+    auth: AuthContext = Depends(require_permission("payroll:read")),
     db: AsyncSession = Depends(get_db),
 ):
-    return list((await db.execute(select(WageProfile))).scalars().all())
+    stmt = select(WageProfile).join(Employee, Employee.id == WageProfile.employee_id)
+    allowed_sites = auth.allowed_site_ids()
+    if allowed_sites is not None:
+        stmt = stmt.where(Employee.site_id.in_(allowed_sites))
+    return list((await db.execute(stmt)).scalars().all())
 
 
 @router.post("/wage-profiles", response_model=WageProfileOut)
@@ -285,7 +289,11 @@ async def list_payroll_runs(
     _: AuthContext = Depends(require_permission("payroll:read")),
     db: AsyncSession = Depends(get_db),
 ):
-    return list((await db.execute(select(PayrollRun).order_by(PayrollRun.created_at.desc()))).scalars().all())
+    return list(
+        (await db.execute(select(PayrollRun).order_by(PayrollRun.period_end.desc(), PayrollRun.created_at.desc())))
+        .scalars()
+        .all()
+    )
 
 
 @router.get("/runs/{run_id}/export.csv")

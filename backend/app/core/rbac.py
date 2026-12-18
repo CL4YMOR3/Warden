@@ -21,6 +21,7 @@ class AuthContext:
     roles: set[str]
     permissions: set[str]
     scopes: dict[str, set[UUID]]
+    site_scope_mode: str = "ALL"
 
     @property
     def is_superuser(self) -> bool:
@@ -29,15 +30,34 @@ class AuthContext:
     def has_permission(self, code: str) -> bool:
         return self.is_superuser or code in self.permissions
 
+    def allowed_site_ids(self) -> set[UUID] | None:
+        """Returns None when unrestricted across all sites, or set[UUID] when site-scoped."""
+        if self.is_superuser:
+            return None
+        explicit_sites = self.scopes.get("site")
+        if explicit_sites:
+            return explicit_sites
+        if self.site_scope_mode == "ALL":
+            return None
+        return set()
+
     def has_scope(self, scope_type: str, target_id: UUID) -> bool:
         if self.is_superuser:
             return True
-        return target_id in self.scopes.get(scope_type, set())
+        if scope_type == "site":
+            allowed = self.allowed_site_ids()
+            return True if allowed is None else target_id in allowed
+        scoped_vals = self.scopes.get(scope_type)
+        if not scoped_vals:
+            return True
+        return target_id in scoped_vals
 
     def allowed_scope_ids(self, scope_type: str) -> set[UUID] | None:
         if self.is_superuser:
             return None
-        return self.scopes.get(scope_type, set())
+        if scope_type == "site":
+            return self.allowed_site_ids()
+        return self.scopes.get(scope_type) or None
 
 
 def build_auth_context(user: User) -> AuthContext:
@@ -46,7 +66,24 @@ def build_auth_context(user: User) -> AuthContext:
     scopes: dict[str, set[UUID]] = defaultdict(set)
     for s in user.scopes:
         scopes[s.scope_type].add(s.scope_id)
-    return AuthContext(user=user, roles=roles, permissions=permissions, scopes=dict(scopes))
+
+    has_all_role = user.is_superuser or any(getattr(r, "site_scope_mode", "ASSIGNED") == "ALL" for r in user.roles)
+    if not has_all_role and not scopes.get("site"):
+        for r in user.roles:
+            for sid in getattr(r, "assigned_site_ids", None) or []:
+                try:
+                    scopes["site"].add(UUID(str(sid)))
+                except ValueError:
+                    continue
+
+    site_scope_mode = "ASSIGNED" if (scopes.get("site") or not has_all_role) else "ALL"
+    return AuthContext(
+        user=user,
+        roles=roles,
+        permissions=permissions,
+        scopes=dict(scopes),
+        site_scope_mode=site_scope_mode,
+    )
 
 
 async def get_current_auth(
@@ -84,4 +121,15 @@ def assert_scope_access(auth: AuthContext, scope_type: str, target_id: UUID) -> 
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail=f"No access to {scope_type} {target_id}",
+        )
+
+
+def assert_site_access(auth: AuthContext, site_id: UUID | None) -> None:
+    allowed = auth.allowed_site_ids()
+    if allowed is None:
+        return
+    if site_id is None or site_id not in allowed:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="No access to this site",
         )

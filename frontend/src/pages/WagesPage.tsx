@@ -25,6 +25,7 @@ interface WagesPageProps {
   canManageRules: boolean;
   onToggleRule: (ruleId: string) => void;
   onOpenRuleModal: () => void;
+  onGenerateRun?: (periodStart: string, periodEnd: string) => Promise<void> | void;
   onRequestLockRun: () => void;
   onExportCsv: () => void;
 }
@@ -42,6 +43,7 @@ export const WagesPage: React.FC<WagesPageProps> = ({
   canManageRules,
   onToggleRule,
   onOpenRuleModal,
+  onGenerateRun,
   onRequestLockRun,
   onExportCsv,
 }) => {
@@ -49,8 +51,35 @@ export const WagesPage: React.FC<WagesPageProps> = ({
   const [tab, setTab] = useState<"runs" | "rules">("runs");
   const [empFilter, setEmpFilter] = useState<"ALL" | "EXIT">("ALL");
   const [selectedEmpId, setSelectedEmpId] = useState<string>(employees[0]?.id || "");
+  const [genMonth, setGenMonth] = useState("2026-12");
+  const [generating, setGenerating] = useState(false);
 
-  const activeRun = runs.find((r) => r.id === selectedRunId) || runs[0];
+  const activeRun =
+    runs.find((r) => r.id === selectedRunId) ||
+    runs[0] || {
+      id: "draft-preview",
+      label: "Current run",
+      period: "2026-12-01 – 2026-12-31",
+      workingDays: 26,
+      status: "DRAFT" as const,
+    };
+
+  const handleGenerate = async () => {
+    if (!onGenerateRun || !genMonth) return;
+    const [yrStr, moStr] = genMonth.split("-");
+    const yr = Number(yrStr);
+    const mo = Number(moStr);
+    if (!yr || !mo) return;
+    const lastDay = new Date(yr, mo, 0).getDate();
+    const periodStart = `${yrStr}-${moStr}-01`;
+    const periodEnd = `${yrStr}-${moStr}-${String(lastDay).padStart(2, "0")}`;
+    setGenerating(true);
+    try {
+      await onGenerateRun(periodStart, periodEnd);
+    } finally {
+      setGenerating(false);
+    }
+  };
   const siteName = (id: string) => sites.find((s) => s.id === id)?.name || id;
   const q = searchQuery.toLowerCase();
 
@@ -99,7 +128,7 @@ export const WagesPage: React.FC<WagesPageProps> = ({
           ]}
         />
 
-        <div className="row-gap-2">
+        <div className="row-gap-2" style={{ flexWrap: "wrap" }}>
           {tab === "runs" ? (
             <>
               <select
@@ -109,12 +138,36 @@ export const WagesPage: React.FC<WagesPageProps> = ({
                 value={activeRun.id}
                 onChange={(e) => onSelectRun(e.target.value)}
               >
-                {runs.map((r) => (
-                  <option key={r.id} value={r.id}>
-                    {r.label} ({r.status})
-                  </option>
-                ))}
+                {runs.length === 0 ? (
+                  <option value={activeRun.id}>{activeRun.label} (DRAFT)</option>
+                ) : (
+                  runs.map((r) => (
+                    <option key={r.id} value={r.id}>
+                      {r.label} ({r.status})
+                    </option>
+                  ))
+                )}
               </select>
+              {canManageRules && onGenerateRun && (
+                <>
+                  <input
+                    type="month"
+                    className="field-input"
+                    style={{ width: "auto" }}
+                    aria-label="Pay run month"
+                    value={genMonth}
+                    onChange={(e) => setGenMonth(e.target.value)}
+                  />
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    disabled={generating}
+                    onClick={() => void handleGenerate()}
+                  >
+                    <Plus size={14} /> {generating ? "Generating..." : "Generate monthly run"}
+                  </button>
+                </>
+              )}
               <button
                 type="button"
                 className="btn btn-secondary"
