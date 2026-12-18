@@ -10,11 +10,11 @@ import {
   Moon,
   Package,
   Plus,
+  SignOut,
   SlidersHorizontal,
   SquaresFour,
   Sun,
   UploadSimple,
-  UserPlus,
   UsersThree,
   X,
 } from "@phosphor-icons/react";
@@ -62,10 +62,11 @@ import { tokenStore, wardenApi } from "./api/client";
 import { AuthGate, LiveAuthUser } from "./components/AuthGate";
 import { getOfflineQueueCount, registerAutoOfflineSync } from "./utils/offlineQueue";
 
-const PERSIST_KEY = "warden_v5_persisted_state";
+const PERSIST_KEY = "warden_workspace_state_v1";
 
 function loadPersisted<T>(key: string, fallback: T): T {
   try {
+    localStorage.removeItem("warden_v5_persisted_state");
     const raw = localStorage.getItem(PERSIST_KEY);
     if (!raw) return fallback;
     const parsed = JSON.parse(raw);
@@ -90,9 +91,9 @@ function AppShell() {
   const searchRef = useRef<HTMLInputElement>(null);
 
   const [sites, setSites] = useState<WorkSite[]>(() => loadPersisted("sites", INITIAL_SITES));
-  const [selectedSiteId, setSelectedSiteId] = useState<string>(INITIAL_SITES[0].id);
+  const [selectedSiteId, setSelectedSiteId] = useState<string>("");
   const [roles, setRoles] = useState<RoleDef[]>(() => loadPersisted("roles", INITIAL_ROLES));
-  const [activeRoleId, setActiveRoleId] = useState<string>(INITIAL_ROLES[0].id);
+  const [activeRoleId, setActiveRoleId] = useState<string>(INITIAL_ROLES[0]?.id || "");
   const [employees, setEmployees] = useState<EmployeeItem[]>(() => loadPersisted("employees", INITIAL_EMPLOYEES));
   const [shifts, setShifts] = useState<ShiftDef[]>(() => loadPersisted("shifts", INITIAL_SHIFTS));
   const [items, setItems] = useState<ItemMaster[]>(() => loadPersisted("items", INITIAL_ITEMS));
@@ -103,23 +104,15 @@ function AppShell() {
   const [users, setUsers] = useState<UserAccount[]>(() => loadPersisted("users", INITIAL_USERS));
   const [invites, setInvites] = useState<InviteLink[]>(() => loadPersisted("invites", INITIAL_INVITES));
   const [apiConnected, setApiConnected] = useState<boolean>(false);
+  const [apiError, setApiError] = useState<boolean>(false);
   const [authChecked, setAuthChecked] = useState<boolean>(false);
   const [liveUser, setLiveUser] = useState<LiveAuthUser | null>(null);
   const [needsSuperAdmin, setNeedsSuperAdmin] = useState<boolean>(false);
-  const [showAuthScreen, setShowAuthScreen] = useState<boolean>(() => {
-    if (typeof window === "undefined") return false;
-    const path = window.location.pathname;
-    return path.startsWith("/signup") || path.startsWith("/login") || path.startsWith("/invite/");
-  });
   const [onboardingState, setOnboardingState] = useState<null | { mode: "first-signup" | "invite"; invite: InviteLink | null }>(null);
   const [wageRules, setWageRules] = useState<WageRule[]>(INITIAL_RULES);
   const [runs, setRuns] = useState<PayrollRun[]>(INITIAL_RUNS);
-  const [selectedRunId, setSelectedRunId] = useState<string>(INITIAL_RUNS[0].id);
-  const [audit, setAudit] = useState<AuditItem[]>([
-    { time: "10:42 IST", actor: "Site Supervisor", action: "Posted OUT 14 × SKU-401 at Howrah Central" },
-    { time: "09:18 IST", actor: "Storekeeper", action: "Received 120 × SKU-408 (GRN-2026-409)" },
-    { time: "06:05 IST", actor: "On-site GPS", action: "Verified Arjun Mondal & Debashis Roy (≤31m)" },
-  ]);
+  const [selectedRunId, setSelectedRunId] = useState<string>(INITIAL_RUNS[0]?.id || "");
+  const [audit, setAudit] = useState<AuditItem[]>([]);
 
   const [offlineMode, setOfflineMode] = useState(false);
   const [offlineQueueCount, setOfflineQueueCount] = useState(() => getOfflineQueueCount());
@@ -136,30 +129,36 @@ function AppShell() {
     }
   }, [sites, roles, employees, shifts, items, stock, ledger, leaves, advances, users, invites]);
 
-  // Check Neon/FastAPI backend readiness, authenticate if live, and register online auto-sync
-  useEffect(() => {
-    let active = true;
-    wardenApi.checkReady().then(async (ok) => {
-      if (!active) return;
-      setApiConnected(ok);
-      if (!ok) {
-        setAuthChecked(true);
-        return;
-      }
-      try {
-        const me = await wardenApi.me();
-        if (active) setLiveUser(me);
-      } catch {
+  // Check backend + Neon bootstrap status, authenticate if session exists, and register online auto-sync
+  const verifyBackendAndAuth = async () => {
+    setApiError(false);
+    setAuthChecked(false);
+    try {
+      const boot = await wardenApi.bootstrapStatus();
+      setApiConnected(true);
+      setNeedsSuperAdmin(boot.needs_super_admin);
+      if (boot.needs_super_admin) {
+        tokenStore.clear();
+        setLiveUser(null);
+      } else {
         try {
-          const boot = await wardenApi.bootstrapStatus();
-          if (active) setNeedsSuperAdmin(boot.needs_super_admin);
+          const me = await wardenApi.me();
+          setLiveUser(me);
         } catch {
-          /* ignore */
+          setLiveUser(null);
         }
-      } finally {
-        if (active) setAuthChecked(true);
       }
-    });
+    } catch {
+      setApiConnected(false);
+      setApiError(true);
+      setLiveUser(null);
+    } finally {
+      setAuthChecked(true);
+    }
+  };
+
+  useEffect(() => {
+    verifyBackendAndAuth();
     const unsubscribe = registerAutoOfflineSync((res) => {
       setOfflineQueueCount(res.remaining);
       if (res.accepted > 0) {
@@ -167,7 +166,6 @@ function AppShell() {
       }
     });
     return () => {
-      active = false;
       unsubscribe();
     };
   }, []);
@@ -184,20 +182,20 @@ function AppShell() {
   const [editingEmpId, setEditingEmpId] = useState<string | null>(null);
   const [empForm, setEmpForm] = useState({
     name: "",
-    phone: "+91 98300 00000",
-    joinedAt: "16 Dec 2026",
+    phone: "",
+    joinedAt: "",
     photoDataUrl: "",
     aadhaarNo: "",
     panNo: "",
     voterIdNo: "",
-    dept: "Dispatch",
-    siteId: INITIAL_SITES[0].id,
-    shift: "Morning (06:00)",
+    dept: "",
+    siteId: "",
+    shift: "",
     payType: "DAILY" as "DAILY" | "MONTHLY",
-    rate: "820",
+    rate: "",
     otHours: "0",
-    allowances: "800",
-    deductions: "200",
+    allowances: "0",
+    deductions: "0",
   });
   const [editingShiftId, setEditingShiftId] = useState<string | null>(null);
   const [shiftForm, setShiftForm] = useState({
@@ -214,10 +212,10 @@ function AppShell() {
     value: "500",
   });
   const [stockForm, setStockForm] = useState({
-    sku: INITIAL_STOCK[0].sku,
+    sku: "",
     purpose: "SITE_USE" as "SITE_USE" | "RECEIPT" | "RETURN",
-    qty: "10",
-    note: "Issued for site work",
+    qty: "1",
+    note: "",
   });
   const [editingItemSku, setEditingItemSku] = useState<string | null>(null);
   const [itemForm, setItemForm] = useState({
@@ -232,48 +230,48 @@ function AppShell() {
     barcode: "",
   });
   const [reconcileForm, setReconcileForm] = useState({
-    sku: INITIAL_STOCK[0].sku,
-    siteId: INITIAL_STOCK[0].siteId,
-    countedQty: String(INITIAL_STOCK[0].onHand),
+    sku: "",
+    siteId: "",
+    countedQty: "0",
     note: "Physical bin count",
   });
   const [leaveForm, setLeaveForm] = useState({
-    empId: INITIAL_EMPLOYEES[0].id,
-    siteId: INITIAL_SITES[0].id,
+    empId: "",
+    siteId: "",
     leaveType: "CASUAL" as LeaveRequest["leaveType"],
     days: "1",
-    fromDate: "16 Dec 2026",
-    toDate: "16 Dec 2026",
-    reason: "Personal work",
+    fromDate: "",
+    toDate: "",
+    reason: "",
   });
   const [claimForm, setClaimForm] = useState({
-    empId: INITIAL_EMPLOYEES[0].id,
-    siteId: INITIAL_SITES[0].id,
+    empId: "",
+    siteId: "",
     kind: "EXPENSE" as AdvanceClaim["kind"],
-    amount: "350",
-    note: "Site transport",
+    amount: "",
+    note: "",
   });
   const [transferForm, setTransferForm] = useState({
-    sku: INITIAL_STOCK[0].sku,
-    toSiteId: INITIAL_SITES[1].id,
-    qty: "10",
-    note: "Inter-site rebalance",
+    sku: "",
+    toSiteId: "",
+    qty: "1",
+    note: "",
   });
   const [roleForm, setRoleForm] = useState({ name: "", scopeMode: "ASSIGNED" as "ALL" | "ASSIGNED" });
   const [inviteForm, setInviteForm] = useState({
     email: "",
     roleId: "role-supervisor",
-    team: "Howrah Ops",
-    managerId: "USR-102",
-    siteId: INITIAL_SITES[0].id,
+    team: "Operations",
+    managerId: "",
+    siteId: "",
   });
   const [editUserId, setEditUserId] = useState<string | null>(null);
   const [editUserForm, setEditUserForm] = useState({
     roleId: "role-supervisor",
-    team: "Howrah Ops",
-    managerId: "USR-101",
+    team: "Operations",
+    managerId: "",
   });
-  const [csvText, setCsvText] = useState("EMP-102,PRESENT,09:04 IST\nEMP-104,HALF_DAY,09:15 IST");
+  const [csvText, setCsvText] = useState("");
 
   const activeRole = roles.find((r) => r.id === activeRoleId) || roles[0];
   const hasPerm = (p: PermissionId) => activeRole.permissions.includes(p);
@@ -996,20 +994,42 @@ function AppShell() {
     );
   }
 
-  if ((apiConnected && !liveUser) || showAuthScreen) {
+  if (apiError) {
+    return (
+      <main className="auth-shell">
+        <section className="auth-panel" style={{ textAlign: "center" }}>
+          <div className="auth-brand-badge" style={{ margin: "0 auto 12px" }} aria-hidden="true">
+            <span className="mono" style={{ fontWeight: 600, fontSize: 14 }}>WD</span>
+          </div>
+          <h1 className="auth-title">Warden</h1>
+          <p className="auth-subtitle" style={{ marginBottom: 18 }}>
+            Unable to connect to the Warden API. If the backend is waking up, retry in a moment.
+          </p>
+          <button
+            type="button"
+            className="btn btn-primary glass-interactive"
+            style={{ width: "100%", justifyContent: "center" }}
+            onClick={() => void verifyBackendAndAuth()}
+          >
+            Retry connection
+          </button>
+        </section>
+      </main>
+    );
+  }
+
+  if (!liveUser) {
     return (
       <AuthGate
         apiConnected={apiConnected}
         needsSuperAdmin={needsSuperAdmin}
         initialMode={initialAuthMode}
         inviteToken={urlInviteToken}
-        onCancelPreview={!apiConnected || Boolean(liveUser) ? () => setShowAuthScreen(false) : undefined}
         onAuthenticated={(u) => {
           setLiveUser(u);
           setNeedsSuperAdmin(false);
-          setShowAuthScreen(false);
           if (u.org_name) setBranding({ ...branding, org_name: u.org_name });
-          pushToast(`Signed in as ${u.full_name}${apiConnected ? " (Neon Live)" : ""}`);
+          pushToast(`Signed in as ${u.full_name}`);
         }}
       />
     );
@@ -1098,14 +1118,6 @@ function AppShell() {
         </div>
 
         <div className="sidebar-footer">
-          <button
-            type="button"
-            className="btn btn-secondary btn-sm glass-interactive"
-            style={{ width: "100%", justifyContent: "center" }}
-            onClick={() => setOnboardingState({ mode: "first-signup", invite: null })}
-          >
-            <UserPlus size={14} weight="duotone" /> Signup &amp; onboarding
-          </button>
           <div className="telemetry-chip">
             <span className="row-gap-2">
               <span className="live-dot" />
@@ -1199,10 +1211,15 @@ function AppShell() {
             <button
               type="button"
               className="btn btn-secondary glass-interactive"
-              onClick={() => setShowAuthScreen(true)}
-              title="Open Sign up and Sign in"
+              onClick={async () => {
+                await wardenApi.logout().catch(() => undefined);
+                tokenStore.clear();
+                setLiveUser(null);
+                void verifyBackendAndAuth();
+              }}
+              title="Sign out"
             >
-              <UserPlus size={15} weight="duotone" aria-hidden="true" /> {liveUser ? liveUser.full_name.split(" ")[0] : "Sign up"}
+              <SignOut size={15} weight="duotone" aria-hidden="true" /> Sign out
             </button>
           <button
               type="button"

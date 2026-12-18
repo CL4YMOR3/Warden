@@ -22,16 +22,16 @@ export const OnboardingFlow: React.FC<OnboardingFlowProps> = ({
   onCompleteInviteSignup,
 }) => {
   const [step, setStep] = useState<1 | 2>(1);
-  const [orgName, setOrgName] = useState("Bengal Logistics & Estates");
-  const [fullName, setFullName] = useState(mode === "first-signup" ? "Affan Shazer" : "Rohan Chatterjee");
-  const [email, setEmail] = useState(invite?.email || "owner@bengallogistics.in");
-  const [password, setPassword] = useState("••••••••••••");
-  const [firstSite, setFirstSite] = useState("Howrah Central Depot");
-  const [selectedRoleId, setSelectedRoleId] = useState(invite?.roleId || roles[2]?.id || roles[0].id);
+  const [orgName, setOrgName] = useState("");
+  const [fullName, setFullName] = useState("");
+  const [email, setEmail] = useState(invite?.email || "");
+  const [password, setPassword] = useState("");
+  const [firstSite, setFirstSite] = useState("");
+  const [selectedRoleId, setSelectedRoleId] = useState(invite?.roleId || roles[2]?.id || roles[0]?.id || "");
   const [checkedSteps, setCheckedSteps] = useState<Record<number, boolean>>({ 0: true });
 
   const activeRole = roles.find((r) => r.id === (mode === "first-signup" ? "role-super-admin" : selectedRoleId)) || roles[0];
-  const checklist = ROLE_ONBOARDING_STEPS[activeRole.id] || ROLE_ONBOARDING_STEPS.default;
+  const checklist = ROLE_ONBOARDING_STEPS[activeRole?.id || "default"] || ROLE_ONBOARDING_STEPS.default;
 
   const toggleCheck = (idx: number) =>
     setCheckedSteps((prev) => ({ ...prev, [idx]: !prev[idx] }));

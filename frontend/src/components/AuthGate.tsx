@@ -1,5 +1,5 @@
 import React, { useEffect, useId, useState } from "react";
-import { ArrowLeft, Eye, EyeSlash, Key, LockKey, ShieldCheck } from "@phosphor-icons/react";
+import { Eye, EyeSlash, Key, LockKey, ShieldCheck } from "@phosphor-icons/react";
 import { API_BASE, tokenStore, wardenApi } from "../api/client";
 import { LiquidSegmentedControl } from "./LiquidSegmentedControl";
 
@@ -20,7 +20,6 @@ interface Props {
   initialMode?: "login" | "signup" | "invite";
   inviteToken?: string;
   onAuthenticated: (user: LiveAuthUser) => void;
-  onCancelPreview?: () => void;
 }
 
 type AuthMode = "signup" | "invite" | "login";
@@ -31,16 +30,16 @@ export const AuthGate: React.FC<Props> = ({
   initialMode,
   inviteToken,
   onAuthenticated,
-  onCancelPreview,
 }) => {
-  const allowSuperAdminSignup = !apiConnected || needsSuperAdmin;
+  const allowSuperAdminSignup = needsSuperAdmin;
 
   const resolveInitialMode = (): AuthMode => {
     if (inviteToken) return "invite";
     if (initialMode === "invite") return "invite";
-    if (initialMode === "signup" && allowSuperAdminSignup) return "signup";
-    if (initialMode === "login") return "login";
-    return allowSuperAdminSignup ? "signup" : "login";
+    if (allowSuperAdminSignup) {
+      return initialMode === "login" ? "login" : "signup";
+    }
+    return "login";
   };
 
   const [mode, setMode] = useState<AuthMode>(resolveInitialMode);
@@ -54,12 +53,14 @@ export const AuthGate: React.FC<Props> = ({
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
 
-  // If bootstrap status resolves after mount, ensure mode respects single-org lock
+  // Sync mode when bootstrap status resolves or updates
   useEffect(() => {
     if (!allowSuperAdminSignup && mode === "signup") {
       setMode(inviteToken ? "invite" : "login");
+    } else if (allowSuperAdminSignup && !inviteToken && initialMode !== "login" && mode !== "signup") {
+      setMode("signup");
     }
-  }, [allowSuperAdminSignup, inviteToken, mode]);
+  }, [allowSuperAdminSignup, inviteToken, initialMode, mode]);
 
   const idPrefix = useId();
   const orgId = `${idPrefix}-org`;
@@ -107,17 +108,7 @@ export const AuthGate: React.FC<Props> = ({
     }
 
     if (!apiConnected) {
-      const isSuper = mode === "signup";
-      onAuthenticated({
-        id: isSuper ? "USR-101" : `USR-${Math.floor(200 + Math.random() * 700)}`,
-        email: email.trim() || "admin@warden.app",
-        full_name: fullName.trim() || (isSuper ? "Super Admin" : "Team Member"),
-        org_name: orgName.trim() || "Warden",
-        team_name: isSuper ? "Executive" : "Operations",
-        is_superuser: isSuper,
-        roles: [isSuper ? "SuperAdmin" : "SiteSupervisor"],
-        permissions: [],
-      });
+      setError("Unable to reach Warden server. Please wait a moment and try again.");
       return;
     }
 
@@ -148,18 +139,6 @@ export const AuthGate: React.FC<Props> = ({
   return (
     <main className="auth-shell">
       <section className="auth-panel" aria-labelledby={`${idPrefix}-title`}>
-        {onCancelPreview && (
-          <div style={{ marginBottom: 16 }}>
-            <button
-              type="button"
-              className="btn btn-secondary btn-sm glass-interactive"
-              onClick={onCancelPreview}
-            >
-              <ArrowLeft size={14} weight="bold" aria-hidden="true" /> Back to workspace
-            </button>
-          </div>
-        )}
-
         <div className="auth-header">
           <div className="auth-brand-badge" aria-hidden="true">
             {mode === "signup" ? (
@@ -183,9 +162,7 @@ export const AuthGate: React.FC<Props> = ({
                 ? "First signup creates the Super Admin account for this deployment"
                 : mode === "invite"
                   ? "Use the signed invite link from your Super Admin"
-                  : apiConnected
-                    ? "Invite-only workspace · Connected to Neon PostgreSQL"
-                    : "Preview mode · switches to Neon when deployed"}
+                  : "Invite-only workspace · Connected to Neon PostgreSQL"}
             </p>
           </div>
         </div>

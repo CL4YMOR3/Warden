@@ -73,8 +73,7 @@ export async function apiFetch<T>(path: string, init: RequestInit = {}): Promise
 export const wardenApi = {
   async checkReady(): Promise<boolean> {
     try {
-      const root = API_BASE.replace(/\/api\/v1\/?$/, "");
-      const res = await fetch(`${root}/health/ready`, { credentials: "include" });
+      const res = await fetch(`${API_BASE}/auth/bootstrap-status`, { credentials: "include" });
       return res.ok;
     } catch {
       return false;

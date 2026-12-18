@@ -68,7 +68,7 @@ export const HubPage: React.FC<HubPageProps> = ({
   const plotW = chartW - padL - padR;
   const plotH = chartH - padT - padB;
   const n = SERIES_14D.length;
-  const stepX = plotW / (n - 1);
+  const stepX = n > 1 ? plotW / (n - 1) : plotW;
 
   const attPoints = SERIES_14D.map((d, i) => ({
     x: padL + i * stepX,
@@ -103,7 +103,7 @@ export const HubPage: React.FC<HubPageProps> = ({
             <span className="kpi-value mono tabular">{presentCount}/{employees.length}</span>
             <span className="status-pill status-ok mono tabular">{attendancePct}%</span>
           </div>
-          <div className="kpi-foot">+3% vs 7-day average</div>
+          <div className="kpi-foot">{employees.length === 0 ? "No staff assigned yet" : `${presentCount} checked in today`}</div>
         </div>
 
         <div className="surface-card">
@@ -162,65 +162,73 @@ export const HubPage: React.FC<HubPageProps> = ({
           </div>
 
           <div className="chart-box">
-            <svg viewBox={`0 0 ${chartW} ${chartH}`} style={{ width: "100%", height: "auto", display: "block", overflow: "visible" }} role="img" aria-label="14-day attendance and stock velocity chart">
-              {[75, 85, 95, 100].map((val) => {
-                const y = padT + plotH - ((val - 75) / 25) * plotH;
-                return (
-                  <g key={val}>
-                    <line x1={padL} y1={y} x2={chartW - padR} y2={y} stroke="var(--border-hairline)" strokeWidth="1" />
-                    <text x={padL - 8} y={y + 4} textAnchor="end" fontSize="10.5" fontFamily="IBM Plex Mono, monospace" fill="var(--text-muted)">{val}%</text>
-                  </g>
-                );
-              })}
-              {showMoves && [0, 45, 90].map((mv) => {
-                const y = padT + plotH - (mv / 90) * (plotH * 0.78);
-                return (
-                  <text key={mv} x={chartW - padR + 8} y={y + 4} textAnchor="start" fontSize="10.5" fontFamily="IBM Plex Mono, monospace" fill="var(--text-muted)">{mv}</text>
-                );
-              })}
-              {showMoves && moveBars.map((b, idx) => (
-                <rect
-                  key={b.day}
-                  x={b.x}
-                  y={b.y}
-                  width={16}
-                  height={b.h}
-                  rx={3}
-                  fill="var(--tone-sky)"
-                  opacity={hoveredIdx === idx ? 0.56 : 0.24}
-                  style={{ cursor: "pointer" }}
-                  onMouseEnter={() => setHoveredIdx(idx)}
-                  onMouseLeave={() => setHoveredIdx(null)}
-                />
-              ))}
-              {showAtt && (
-                <>
-                  <path d={attArea} fill="var(--accent)" opacity={0.14} />
-                  <path d={attPath} fill="none" stroke="var(--accent)" strokeWidth="2" strokeLinejoin="round" strokeLinecap="round" />
-                  {attPoints.map((p, idx) => (
-                    <circle
-                      key={p.day}
-                      cx={p.x}
-                      cy={p.y}
-                      r={3.5}
-                      fill="var(--bg-card)"
-                      stroke="var(--accent)"
-                      strokeWidth="2"
+            {n === 0 ? (
+              <p className="muted" style={{ fontSize: 13, padding: "48px 0", textAlign: "center" }}>
+                No attendance or stock movement history recorded yet.
+              </p>
+            ) : (
+              <>
+                <svg viewBox={`0 0 ${chartW} ${chartH}`} style={{ width: "100%", height: "auto", display: "block", overflow: "visible" }} role="img" aria-label="14-day attendance and stock velocity chart">
+                  {[75, 85, 95, 100].map((val) => {
+                    const y = padT + plotH - ((val - 75) / 25) * plotH;
+                    return (
+                      <g key={val}>
+                        <line x1={padL} y1={y} x2={chartW - padR} y2={y} stroke="var(--border-hairline)" strokeWidth="1" />
+                        <text x={padL - 8} y={y + 4} textAnchor="end" fontSize="10.5" fontFamily="IBM Plex Mono, monospace" fill="var(--text-muted)">{val}%</text>
+                      </g>
+                    );
+                  })}
+                  {showMoves && [0, 45, 90].map((mv) => {
+                    const y = padT + plotH - (mv / 90) * (plotH * 0.78);
+                    return (
+                      <text key={mv} x={chartW - padR + 8} y={y + 4} textAnchor="start" fontSize="10.5" fontFamily="IBM Plex Mono, monospace" fill="var(--text-muted)">{mv}</text>
+                    );
+                  })}
+                  {showMoves && moveBars.map((b, idx) => (
+                    <rect
+                      key={b.day}
+                      x={b.x}
+                      y={b.y}
+                      width={16}
+                      height={b.h}
+                      rx={3}
+                      fill="var(--tone-sky)"
+                      opacity={hoveredIdx === idx ? 0.56 : 0.24}
                       style={{ cursor: "pointer" }}
                       onMouseEnter={() => setHoveredIdx(idx)}
                       onMouseLeave={() => setHoveredIdx(null)}
                     />
                   ))}
-                </>
-              )}
-              {attPoints.filter((_, i) => i % 2 === 0 || i === n - 1).map((p) => (
-                <text key={p.day} x={p.x} y={chartH - 6} textAnchor="middle" fontSize="10.5" fontFamily="IBM Plex Mono, monospace" fill="var(--text-muted)">{p.day}</text>
-              ))}
-            </svg>
-            {hoveredIdx !== null && (
-              <div className="chart-tooltip mono tabular">
-                {SERIES_14D[hoveredIdx].day} · Attendance {SERIES_14D[hoveredIdx].attendancePct}% · {SERIES_14D[hoveredIdx].stockMoves} moves
-              </div>
+                  {showAtt && (
+                    <>
+                      <path d={attArea} fill="var(--accent)" opacity={0.14} />
+                      <path d={attPath} fill="none" stroke="var(--accent)" strokeWidth="2" strokeLinejoin="round" strokeLinecap="round" />
+                      {attPoints.map((p, idx) => (
+                        <circle
+                          key={p.day}
+                          cx={p.x}
+                          cy={p.y}
+                          r={3.5}
+                          fill="var(--bg-card)"
+                          stroke="var(--accent)"
+                          strokeWidth="2"
+                          style={{ cursor: "pointer" }}
+                          onMouseEnter={() => setHoveredIdx(idx)}
+                          onMouseLeave={() => setHoveredIdx(null)}
+                        />
+                      ))}
+                    </>
+                  )}
+                  {attPoints.filter((_, i) => i % 2 === 0 || i === n - 1).map((p) => (
+                    <text key={p.day} x={p.x} y={chartH - 6} textAnchor="middle" fontSize="10.5" fontFamily="IBM Plex Mono, monospace" fill="var(--text-muted)">{p.day}</text>
+                  ))}
+                </svg>
+                {hoveredIdx !== null && SERIES_14D[hoveredIdx] && (
+                  <div className="chart-tooltip mono tabular">
+                    {SERIES_14D[hoveredIdx].day} · Attendance {SERIES_14D[hoveredIdx].attendancePct}% · {SERIES_14D[hoveredIdx].stockMoves} moves
+                  </div>
+                )}
+              </>
             )}
           </div>
         </div>

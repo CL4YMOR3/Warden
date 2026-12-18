@@ -162,7 +162,7 @@ export const EmployeesPage: React.FC<EmployeesPageProps> = ({
               <button
                 type="button"
                 className="btn btn-primary glass-interactive"
-                onClick={() => onOpenEmployeeModal(null, sites[0]?.id || "WH-KOL")}
+                onClick={() => onOpenEmployeeModal(null, sites[0]?.id || "")}
               >
                 <UserPlus size={15} weight="bold" /> Add {t("employee").toLowerCase()}
               </button>
