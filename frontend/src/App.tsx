@@ -2580,7 +2580,16 @@ function AppShell() {
               wageRules={wageRules}
               leaves={leaves}
               advances={advances}
-              currentRun={runs.find((r) => r.id === selectedRunId) || runs[0]}
+              currentRun={
+                runs.find((r) => r.id === selectedRunId) ||
+                runs[0] || {
+                  id: "draft-preview",
+                  label: "Current run",
+                  period: `${todayIso().slice(0, 7)}-01 – ${todayIso()}`,
+                  workingDays: 26,
+                  status: "DRAFT",
+                }
+              }
               auditLog={audit}
               canViewInventory={hasPerm("inventory:view")}
               canMoveInventory={hasPerm("inventory:move")}
