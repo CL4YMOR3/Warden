@@ -51,6 +51,7 @@ import { AuthGate, LiveAuthUser } from "./components/AuthGate";
 import { WelcomeWizard } from "./components/WelcomeWizard";
 import { SetupChecklist } from "./components/SetupChecklist";
 import { GuidedTour } from "./components/GuidedTour";
+import { SiteLocationPicker } from "./components/SiteLocationPicker";
 import { getOfflineQueueCount, registerAutoOfflineSync } from "./utils/offlineQueue";
 
 const PERSIST_KEY = "warden_workspace_state_v1";
@@ -2416,6 +2417,12 @@ function AppShell() {
                   onChange={(e) => setSiteForm((p) => ({ ...p, name: e.target.value }))}
                 />
               </div>
+              <SiteLocationPicker
+                lat={siteForm.lat}
+                lng={siteForm.lng}
+                radiusM={siteForm.radiusM}
+                onChange={({ lat, lng }) => setSiteForm((p) => ({ ...p, lat, lng }))}
+              />
               <div className="grid-3">
                 <div>
                   <label className="field-label">Latitude</label>

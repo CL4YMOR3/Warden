@@ -744,7 +744,7 @@ dialog.app-dialog {
   backdrop-filter: blur(var(--chrome-blur)) saturate(var(--chrome-sat)) brightness(var(--chrome-bright));
   -webkit-backdrop-filter: blur(var(--chrome-blur)) saturate(var(--chrome-sat)) brightness(var(--chrome-bright));
   color: var(--text-primary);
-  max-width: 540px; width: calc(100dvw - 32px); max-height: calc(100dvh - 40px);
+  max-width: 600px; width: calc(100dvw - 32px); max-height: calc(100dvh - 40px);
   overflow: auto; overscroll-behavior: contain;
   box-shadow: var(--lg-specular), var(--lg-caustic), var(--lg-rim-side), 0 28px 72px rgba(15, 23, 42, 0.26);
 }
@@ -1034,7 +1034,7 @@ dialog.app-dialog::backdrop {
 }
 .fre-card {
   width: 100%;
-  max-width: 560px;
+  max-width: 600px;
   padding: 28px;
   border-radius: 28px;
   background: var(--lg-chrome-bg);

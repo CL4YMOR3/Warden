@@ -16,6 +16,7 @@ import {
 } from "@phosphor-icons/react";
 import { wardenApi } from "../api/client";
 import type { LiveAuthUser } from "./AuthGate";
+import { SiteLocationPicker } from "./SiteLocationPicker";
 
 export interface IndustryPreset {
   id: string;
@@ -340,6 +341,15 @@ export const WelcomeWizard: React.FC<WelcomeWizardProps> = ({
                       placeholder="e.g. Dhanbad Yard or IIT Lab Block"
                     />
                   </div>
+                  <SiteLocationPicker
+                    lat={lat}
+                    lng={lng}
+                    radiusM={radiusM}
+                    onChange={({ lat: nextLat, lng: nextLng }) => {
+                      setLat(nextLat);
+                      setLng(nextLng);
+                    }}
+                  />
                   <div className="grid-3">
                     <div>
                       <label className="field-label" htmlFor="fre-lat">Latitude</label>
