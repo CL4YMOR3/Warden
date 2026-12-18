@@ -175,7 +175,7 @@ export const WagesPage: React.FC<WagesPageProps> = ({
               >
                 <Download size={14} /> Export CSV
               </button>
-              {canManageRules && activeRun.status === "DRAFT" && (
+              {canManageRules && activeRun.status === "DRAFT" && runs.some((r) => r.id === activeRun.id) && (
                 <button
                   type="button"
                   className="btn btn-primary"

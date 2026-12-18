@@ -2150,20 +2150,22 @@ function AppShell() {
   };
 
   const handleLockRun = async () => {
-    if (apiConnected && isUuid(selectedRunId)) {
+    const targetRunId = selectedRunId || runs[0]?.id || "";
+    if (!targetRunId) return;
+    if (apiConnected && isUuid(targetRunId)) {
       try {
-        await wardenApi.lockPayrollRun(selectedRunId);
+        await wardenApi.lockPayrollRun(targetRunId);
       } catch (err) {
         pushToast(err instanceof Error ? err.message : "Failed to lock payroll run");
         return;
       }
     }
     setRuns((prev) =>
-      prev.map((r) => (r.id === selectedRunId ? { ...r, status: "LOCKED" } : r))
+      prev.map((r) => (r.id === targetRunId ? { ...r, status: "LOCKED" } : r))
     );
     setActiveModal(null);
     pushToast("Payroll run locked");
-    logAudit(`Locked payroll run ${selectedRunId}`);
+    logAudit(`Locked payroll run ${targetRunId}`);
   };
 
   const handleCsvImport = (e: React.FormEvent) => {
