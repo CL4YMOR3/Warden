@@ -41,6 +41,9 @@ export interface WorkSite {
 export interface RoleDef {
   id: string;
   name: string;
+  backendId?: string;
+  backendName?: string;
+  isSystem?: boolean;
   scopeMode: "ALL" | "ASSIGNED";
   assignedSites: string[];
   permissions: PermissionId[];
@@ -171,7 +174,7 @@ export interface AuditItem {
 export const INITIAL_SITES: WorkSite[] = [];
 
 export const INITIAL_ROLES: RoleDef[] = [
-  { id: "role-super-admin", name: "Super Admin", scopeMode: "ALL", assignedSites: [], permissions: ALL_PERMISSIONS.map((p) => p.id) },
+  { id: "role-super-admin", name: "Super Admin", isSystem: true, scopeMode: "ALL", assignedSites: [], permissions: ALL_PERMISSIONS.map((p) => p.id) },
   { id: "role-exec", name: "Executive (Read-Only)", scopeMode: "ALL", assignedSites: [], permissions: ["sites:view", "employees:view", "payroll:view"] },
   { id: "role-supervisor", name: "Site Supervisor", scopeMode: "ASSIGNED", assignedSites: [], permissions: ["sites:view", "employees:view", "employees:crud", "attendance:take", "inventory:view", "inventory:move", "payroll:view"] },
   { id: "role-storekeeper", name: "Storekeeper", scopeMode: "ASSIGNED", assignedSites: [], permissions: ["inventory:view", "inventory:move"] },
@@ -293,6 +296,7 @@ export interface InviteLink {
   token: string;
   url: string;
   email: string;
+  inviteeName?: string;
   roleId: string;
   team: string;
   managerId: string | null;

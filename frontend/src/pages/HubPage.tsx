@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { Buildings, CurrencyInr, UserCheck, WarningCircle } from "@phosphor-icons/react";
+import { Buildings, CurrencyInr, Plus, UserCheck, WarningCircle } from "@phosphor-icons/react";
 import { useTheme } from "../context/ThemeContext";
 import { LiquidSegmentedControl } from "../components/LiquidSegmentedControl";
 import {
@@ -24,8 +24,15 @@ interface HubPageProps {
   advances: AdvanceClaim[];
   currentRun: PayrollRun;
   auditLog: AuditItem[];
+  canCreateSite: boolean;
+  canCrudEmployees: boolean;
   canViewInventory: boolean;
   canMoveInventory: boolean;
+  canManageUsers: boolean;
+  onCreateSite: () => void;
+  onAddStaff: () => void;
+  onPostStockMove: () => void;
+  onInviteTeammate: () => void;
   onNavigateInventory: () => void;
   onQuickRestock: (sku: string, siteId: string) => void;
 }
@@ -39,12 +46,19 @@ export const HubPage: React.FC<HubPageProps> = ({
   advances,
   currentRun,
   auditLog,
+  canCreateSite,
+  canCrudEmployees,
   canViewInventory,
   canMoveInventory,
+  canManageUsers,
+  onCreateSite,
+  onAddStaff,
+  onPostStockMove,
+  onInviteTeammate,
   onNavigateInventory,
   onQuickRestock,
 }) => {
-  const { t, formatMoney } = useTheme();
+  const { formatMoney } = useTheme();
   const [chartSeries, setChartSeries] = useState<"both" | "attendance" | "moves">("both");
   const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
 
@@ -87,14 +101,42 @@ export const HubPage: React.FC<HubPageProps> = ({
 
   return (
     <div className="stack-6">
+      {(canCreateSite || canCrudEmployees || canMoveInventory || canManageUsers) && (
+        <section className="surface-panel p-4 row-between" aria-label="Quick actions" style={{ gap: 12 }}>
+          <span className="kpi-label" style={{ margin: 0 }}>Quick actions</span>
+          <div className="row-gap-2">
+            {canCreateSite && (
+              <button type="button" className="btn btn-secondary btn-sm glass-interactive" onClick={onCreateSite}>
+                <Plus size={13} weight="bold" aria-hidden="true" /> Create site
+              </button>
+            )}
+            {canCrudEmployees && (
+              <button type="button" className="btn btn-secondary btn-sm glass-interactive" onClick={onAddStaff}>
+                <Plus size={13} weight="bold" aria-hidden="true" /> Add staff
+              </button>
+            )}
+            {canMoveInventory && (
+              <button type="button" className="btn btn-secondary btn-sm glass-interactive" onClick={onPostStockMove}>
+                <Plus size={13} weight="bold" aria-hidden="true" /> Issue / receive stock
+              </button>
+            )}
+            {canManageUsers && (
+              <button type="button" className="btn btn-secondary btn-sm glass-interactive" onClick={onInviteTeammate}>
+                <Plus size={13} weight="bold" aria-hidden="true" /> Invite teammate
+              </button>
+            )}
+          </div>
+        </section>
+      )}
+
       <section className="kpi-grid" aria-label="Key operational metrics">
         <div className="surface-card">
-          <div className="kpi-head"><span className="kpi-label">Active {t("warehouses").toLowerCase()}</span><span className="kpi-icon-badge kpi-tone-teal"><Buildings size={16} weight="duotone" /></span></div>
+          <div className="kpi-head"><span className="kpi-label">Active sites</span><span className="kpi-icon-badge kpi-tone-teal"><Buildings size={16} weight="duotone" /></span></div>
           <div className="row-between" style={{ marginTop: 8 }}>
             <span className="kpi-value mono tabular">{sites.length}</span>
             <span className="status-pill status-ok">Geofenced</span>
           </div>
-          <div className="kpi-foot">{employees.length} {t("employees").toLowerCase()} assigned</div>
+          <div className="kpi-foot">{employees.length} staff assigned</div>
         </div>
 
         <div className="surface-card">

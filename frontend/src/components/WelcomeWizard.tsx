@@ -10,11 +10,12 @@ import {
   Copy,
   Factory,
   PaintBrushBroad,
-  Plant,
+  SlidersHorizontal,
   UserPlus,
   X,
 } from "@phosphor-icons/react";
 import { wardenApi } from "../api/client";
+import { FIXED_TERMINOLOGY } from "../context/ThemeContext";
 import type { LiveAuthUser } from "./AuthGate";
 import { SiteLocationPicker } from "./SiteLocationPicker";
 
@@ -23,7 +24,6 @@ export interface IndustryPreset {
   label: string;
   desc: string;
   accent: string;
-  terminology: Record<string, string>;
 }
 
 const INDUSTRY_PRESETS: IndustryPreset[] = [
@@ -32,28 +32,24 @@ const INDUSTRY_PRESETS: IndustryPreset[] = [
     label: "Multi-site contractor",
     desc: "Sites, crews, and site stock",
     accent: "#0f766e",
-    terminology: { warehouse: "Site", warehouses: "Sites", department: "Trade", employee: "Worker", employees: "Workers" },
   },
   {
     id: "railway",
-    label: "Railway / industrial",
-    desc: "Yards, welders, and heavy stock",
+    label: "Railway & industrial",
+    desc: "Freight yards, welders, and heavy stock",
     accent: "#1d4ed8",
-    terminology: { warehouse: "Yard", warehouses: "Yards", department: "Crew", employee: "Technician", employees: "Crew" },
   },
   {
     id: "interiors",
     label: "Interior design",
     desc: "Projects, rooms, and materials",
     accent: "#7c3aed",
-    terminology: { warehouse: "Project", warehouses: "Projects", department: "Team", employee: "Artisan", employees: "Team" },
   },
   {
-    id: "tea",
-    label: "Tea estate",
-    desc: "Gardens, divisions, and leaf stock",
-    accent: "#047857",
-    terminology: { warehouse: "Garden", warehouses: "Gardens", department: "Division", employee: "Worker", employees: "Workers" },
+    id: "general",
+    label: "General operations",
+    desc: "Attendance, stock, and wages",
+    accent: "#059669",
   },
 ];
 
@@ -104,7 +100,7 @@ export const WelcomeWizard: React.FC<WelcomeWizardProps> = ({
   const renderPresetIcon = (id: string) => {
     if (id === "railway") return <Factory size={18} weight="duotone" aria-hidden="true" />;
     if (id === "interiors") return <PaintBrushBroad size={18} weight="duotone" aria-hidden="true" />;
-    if (id === "tea") return <Plant size={18} weight="duotone" aria-hidden="true" />;
+    if (id === "general") return <SlidersHorizontal size={18} weight="duotone" aria-hidden="true" />;
     return <Buildings size={18} weight="duotone" aria-hidden="true" />;
   };
 
@@ -112,13 +108,12 @@ export const WelcomeWizard: React.FC<WelcomeWizardProps> = ({
     e.preventDefault();
     setError("");
     const trimmed = orgName.trim() || "Warden Operations";
-    onApplyOrgProfile({ orgName: trimmed, accent: activePreset.accent, terminology: activePreset.terminology });
+    onApplyOrgProfile({ orgName: trimmed, accent: activePreset.accent, terminology: FIXED_TERMINOLOGY });
     if (apiConnected) {
       await wardenApi
         .updateBranding({
           org_name: trimmed,
           accent_hex: activePreset.accent,
-          terminology: activePreset.terminology,
         })
         .catch(() => undefined);
     }
@@ -327,11 +322,11 @@ export const WelcomeWizard: React.FC<WelcomeWizardProps> = ({
                   transition={{ duration: 0.2 }}
                 >
                   <p className="secondary" style={{ fontSize: 13.5 }}>
-                    Add your first {activePreset.terminology.warehouse.toLowerCase()} so attendance, staff, and stock have a live home.
+                    Add your first site so attendance, staff, and stock have a live home
                   </p>
                   <div>
                     <label className="field-label" htmlFor="fre-site-name">
-                      {activePreset.terminology.warehouse} name
+                      Site name
                     </label>
                     <input
                       id="fre-site-name"

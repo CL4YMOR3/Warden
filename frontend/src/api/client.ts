@@ -206,6 +206,10 @@ export const wardenApi = {
 
   // RBAC, Users, Invites, Audit & Branding
   listRoles: () => apiFetch<any[]>("/rbac/roles"),
+  createRole: (body: { name: string; description?: string; permission_codes?: string[] }) =>
+    apiFetch<any>("/rbac/roles", { method: "POST", body: JSON.stringify(body) }),
+  updateRole: (id: string, body: { name?: string; description?: string; permission_codes?: string[] }) =>
+    apiFetch<any>(`/rbac/roles/${id}`, { method: "PUT", body: JSON.stringify(body) }),
   listUsers: () => apiFetch<any[]>("/rbac/users"),
   getOrgTree: () => apiFetch<{ tree: Record<string, any[]>; total_users: number }>("/rbac/org-tree"),
   listInvites: () => apiFetch<any[]>("/rbac/invites"),

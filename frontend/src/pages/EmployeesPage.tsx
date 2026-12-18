@@ -7,9 +7,11 @@ import {
   EyeSlash,
   IdentificationCard,
   PencilSimple,
+  Phone,
   Plus,
   Trash,
   UserPlus,
+  WhatsappLogo,
 } from "@phosphor-icons/react";
 import { useTheme } from "../context/ThemeContext";
 import { LiquidSegmentedControl } from "../components/LiquidSegmentedControl";
@@ -51,7 +53,7 @@ export const EmployeesPage: React.FC<EmployeesPageProps> = ({
   onOpenShiftModal,
   onToggleShiftActive,
 }) => {
-  const { t, formatMoney } = useTheme();
+  const { formatMoney } = useTheme();
   const [tab, setTab] = useState<"directory" | "shifts">("directory");
   const [siteFilter, setSiteFilter] = useState("ALL");
   const [statusFilter, setStatusFilter] = useState<"ALL" | "ACTIVE" | "LEFT">("ALL");
@@ -128,7 +130,7 @@ export const EmployeesPage: React.FC<EmployeesPageProps> = ({
           value={tab}
           onChange={setTab}
           options={[
-            { value: "directory", label: `${t("employees")} (${employees.length})` },
+            { value: "directory", label: `Staff (${employees.length})` },
             { value: "shifts", label: `Shifts (${shifts.length})` },
           ]}
         />
@@ -164,7 +166,7 @@ export const EmployeesPage: React.FC<EmployeesPageProps> = ({
                 className="btn btn-primary glass-interactive"
                 onClick={() => onOpenEmployeeModal(null, sites[0]?.id || "")}
               >
-                <UserPlus size={15} weight="bold" /> Add {t("employee").toLowerCase()}
+                <UserPlus size={15} weight="bold" /> Add staff
               </button>
             )}
           </div>
@@ -188,8 +190,8 @@ export const EmployeesPage: React.FC<EmployeesPageProps> = ({
               <table className="data-table">
                 <thead>
                   <tr>
-                    <th>{t("employee")}</th>
-                    <th>{t("warehouse")} &amp; shift</th>
+                    <th>Staff member</th>
+                    <th>Site &amp; shift</th>
                     <th>KYC IDs</th>
                     <th>Wage</th>
                     <th>Status</th>
@@ -312,7 +314,34 @@ export const EmployeesPage: React.FC<EmployeesPageProps> = ({
                   </div>
                   <div>
                     <div className="muted">Phone</div>
-                    <div className="mono">{selected.phone}</div>
+                    {selected.phone ? (
+                      <div className="row-gap-2" style={{ alignItems: "center", marginTop: 2 }}>
+                        <a
+                          href={`tel:${selected.phone.replace(/[^\d+]/g, "")}`}
+                          className="mono"
+                          style={{ color: "var(--accent)", textDecoration: "none", display: "inline-flex", alignItems: "center", gap: 4 }}
+                          title="Call staff member"
+                        >
+                          <Phone size={13} weight="duotone" aria-hidden="true" />
+                          <span>{selected.phone}</span>
+                        </a>
+                        {selected.phone.replace(/\D/g, "").length >= 7 && (
+                          <a
+                            href={`https://wa.me/${selected.phone.replace(/\D/g, "")}`}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="btn btn-ghost btn-sm"
+                            style={{ padding: "2px 4px", minBlockSize: "auto", color: "#15803d" }}
+                            title="Message on WhatsApp"
+                            aria-label="Message on WhatsApp"
+                          >
+                            <WhatsappLogo size={15} weight="duotone" />
+                          </a>
+                        )}
+                      </div>
+                    ) : (
+                      <div className="mono muted">—</div>
+                    )}
                   </div>
                   <div>
                     <div className="muted">Joined</div>

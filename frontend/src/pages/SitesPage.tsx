@@ -53,7 +53,7 @@ export const SitesPage: React.FC<SitesPageProps> = ({
   onOpenClaimModal,
   onCreateSite,
 }) => {
-  const { t, formatMoney } = useTheme();
+  const { formatMoney } = useTheme();
   const [tab, setTab] = useState<"attendance" | "employees" | "leaves" | "roles">("attendance");
   const [candidateIdx, setCandidateIdx] = useState(0);
   const [scanState, setScanState] = useState<"idle" | "scanning" | "verified">("idle");
@@ -63,7 +63,7 @@ export const SitesPage: React.FC<SitesPageProps> = ({
     return (
       <div className="surface-panel p-6 stack-4" style={{ alignItems: "flex-start" }}>
         <div>
-          <h2 className="section-title">No {t("warehouses", "sites").toLowerCase()} yet</h2>
+          <h2 className="section-title">No sites yet</h2>
           <p className="section-sub">
             Create your first work site to start tracking on-site attendance, staff assignments, and site stock.
           </p>
@@ -159,7 +159,7 @@ export const SitesPage: React.FC<SitesPageProps> = ({
             onChange={setTab}
             options={[
               { value: "attendance", label: "Attendance" },
-              { value: "employees", label: `${t("employees")} (${siteEmps.length})` },
+              { value: "employees", label: `Staff (${siteEmps.length})` },
               { value: "leaves", label: "Leaves & claims" },
               { value: "roles", label: "Roles" },
             ]}
@@ -220,7 +220,7 @@ export const SitesPage: React.FC<SitesPageProps> = ({
                 <table className="data-table">
                   <thead>
                     <tr>
-                      <th>{t("employee")}</th>
+                      <th>Staff member</th>
                       <th>Status</th>
                       <th>Date &amp; time (IST)</th>
                       <th>GPS &amp; geofence</th>
@@ -278,7 +278,7 @@ export const SitesPage: React.FC<SitesPageProps> = ({
               {canCrudEmployees && (
                 <button type="button" className="btn btn-primary" onClick={() => onOpenEmployeeModal(null, activeSite.id)}>
                   <UserPlus size={15} />
-                  <span>Add {t("employee").toLowerCase()}</span>
+                  <span>Add staff</span>
                 </button>
               )}
             </div>
@@ -286,8 +286,8 @@ export const SitesPage: React.FC<SitesPageProps> = ({
               <table className="data-table">
                 <thead>
                   <tr>
-                    <th>{t("employee")}</th>
-                    <th>{t("department")}</th>
+                    <th>Staff member</th>
+                    <th>Department</th>
                     <th>Wage rate</th>
                     <th>Face ID</th>
                     <th>Employment</th>

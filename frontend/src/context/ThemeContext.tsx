@@ -14,6 +14,14 @@ export interface ClientBranding {
   terminology: Record<string, string>;
 }
 
+export const FIXED_TERMINOLOGY: Record<string, string> = {
+  warehouse: "Site",
+  warehouses: "Sites",
+  department: "Department",
+  employee: "Staff",
+  employees: "Staff",
+};
+
 export const DEFAULT_BRANDING: ClientBranding = {
   app_title: "Warden",
   org_name: "Warden Operations",
@@ -24,13 +32,7 @@ export const DEFAULT_BRANDING: ClientBranding = {
   default_mode: "light",
   currency_symbol: "₹",
   currency_code: "INR",
-  terminology: {
-    warehouse: "Site",
-    warehouses: "Sites",
-    department: "Department",
-    employee: "Employee",
-    employees: "Employees",
-  },
+  terminology: FIXED_TERMINOLOGY,
 };
 
 interface ThemeContextValue {
@@ -61,10 +63,14 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const refreshBranding = async () => {
     try {
       const data = await apiFetch<Partial<ClientBranding>>("/config/branding");
+      const sym = data.currency_symbol;
+      const derivedCode: ClientBranding["currency_code"] =
+        sym === "$" ? "USD" : sym === "£" ? "GBP" : "INR";
       setBranding((prev) => ({
         ...prev,
         ...data,
-        terminology: { ...prev.terminology, ...(data.terminology || {}) },
+        currency_code: data.currency_code || derivedCode,
+        terminology: FIXED_TERMINOLOGY,
       }));
     } catch {
       // Standalone preview mode uses local defaults

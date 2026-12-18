@@ -78,7 +78,7 @@ interface ToastItem {
 }
 
 function AppShell() {
-  const { branding, setBranding, cycleThemeMode, t, formatMoney } = useTheme();
+  const { branding, setBranding, cycleThemeMode, formatMoney } = useTheme();
   const [page, setPage] = useState<PageId>("hub");
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
@@ -151,6 +151,7 @@ function AppShell() {
       usersRes,
       invRes,
       rulesRes,
+      rolesRes,
     ] = await Promise.allSettled([
       wardenApi.listSites(),
       wardenApi.listWarehouses(),
@@ -166,6 +167,7 @@ function AppShell() {
       wardenApi.listUsers(),
       wardenApi.listInvites(),
       wardenApi.listWageRules(),
+      wardenApi.listRoles(),
     ]);
 
     const whList: { id: string; code: string; name: string; site_id?: string | null }[] =
@@ -460,6 +462,54 @@ function AppShell() {
     } else {
       setWageRules([]);
     }
+
+    if (rolesRes.status === "fulfilled" && Array.isArray(rolesRes.value) && rolesRes.value.length > 0) {
+      const displayLabelFor = (dbName: string) => {
+        if (dbName === "SuperAdmin") return "Super Admin";
+        if (dbName === "SiteSupervisor") return "Site Supervisor";
+        if (dbName === "Viewer") return "Executive (Read-Only)";
+        return dbName;
+      };
+      const slotFor = (dbName: string) => {
+        if (dbName === "SuperAdmin" || dbName === "Super Admin") return "role-super-admin";
+        if (dbName === "SiteSupervisor" || dbName === "Site Supervisor") return "role-supervisor";
+        if (dbName === "Storekeeper") return "role-storekeeper";
+        if (dbName === "Viewer" || dbName === "Executive (Read-Only)") return "role-exec";
+        return null;
+      };
+      setRoles((prev) => {
+        const next = [...prev];
+        rolesRes.value.forEach((br: any) => {
+          const bid = String(br.id);
+          const dbName = String(br.name || "");
+          const slotId = slotFor(dbName);
+          const existingIdx = next.findIndex(
+            (r) => r.backendId === bid || r.id === bid || (slotId !== null && r.id === slotId)
+          );
+          if (existingIdx >= 0) {
+            next[existingIdx] = {
+              ...next[existingIdx],
+              backendId: bid,
+              backendName: dbName,
+              name: next[existingIdx].isSystem ? "Super Admin" : displayLabelFor(dbName),
+              isSystem: next[existingIdx].isSystem || Boolean(br.is_system) || dbName === "SuperAdmin",
+            };
+          } else if (dbName !== "HRManager") {
+            next.push({
+              id: bid,
+              backendId: bid,
+              backendName: dbName,
+              name: displayLabelFor(dbName),
+              isSystem: Boolean(br.is_system),
+              scopeMode: "ASSIGNED",
+              assignedSites: [],
+              permissions: ["sites:view", "employees:view", "inventory:view"],
+            });
+          }
+        });
+        return next;
+      });
+    }
   };
 
   // Check Neon/FastAPI bootstrap status, authenticate if session exists, and register online auto-sync
@@ -597,6 +647,7 @@ function AppShell() {
   });
   const [roleForm, setRoleForm] = useState({ name: "", scopeMode: "ASSIGNED" as "ALL" | "ASSIGNED" });
   const [inviteForm, setInviteForm] = useState({
+    name: "",
     email: "",
     roleId: "role-supervisor",
     team: "Operations",
@@ -642,8 +693,8 @@ function AppShell() {
   const navItems = useMemo(() => {
     const items: { id: PageId; label: string; shortLabel: string; icon: React.ReactNode; visible: boolean }[] = [
       { id: "hub", label: "Hub", shortLabel: "Hub", icon: <SquaresFour size={18} weight="duotone" className="nav-icon" />, visible: true },
-      { id: "sites", label: t("warehouses", "Sites"), shortLabel: t("warehouses", "Sites"), icon: <Buildings size={18} weight="duotone" className="nav-icon" />, visible: hasPerm("sites:view") },
-      { id: "employees", label: t("employees", "Employees"), shortLabel: "Staff", icon: <IdentificationCard size={18} weight="duotone" className="nav-icon" />, visible: hasPerm("employees:view") },
+      { id: "sites", label: "Sites", shortLabel: "Sites", icon: <Buildings size={18} weight="duotone" className="nav-icon" />, visible: hasPerm("sites:view") },
+      { id: "employees", label: "Staff", shortLabel: "Staff", icon: <IdentificationCard size={18} weight="duotone" className="nav-icon" />, visible: hasPerm("employees:view") },
       { id: "inventory", label: "Site stock", shortLabel: "Stock", icon: <Package size={18} weight="duotone" className="nav-icon" />, visible: hasPerm("inventory:view") },
       { id: "payroll", label: "Wages", shortLabel: "Wages", icon: <CurrencyInr size={18} weight="duotone" className="nav-icon" />, visible: hasPerm("payroll:view") },
       {
@@ -662,7 +713,7 @@ function AppShell() {
       },
     ];
     return items.filter((i) => i.visible);
-  }, [activeRole, branding.terminology]);
+  }, [activeRole]);
 
   useEffect(() => {
     if (!navItems.some((n) => n.id === page)) {
@@ -1621,6 +1672,15 @@ function AppShell() {
     logAudit(`Transferred ${qty} × ${src.sku} → ${transferForm.toSiteId}`);
   };
 
+  const resolveBackendRoleName = (role?: RoleDef) => {
+    if (!role) return "SiteSupervisor";
+    if (role.backendName) return role.backendName;
+    if (role.name === "Super Admin") return "SuperAdmin";
+    if (role.name === "Site Supervisor") return "SiteSupervisor";
+    if (role.name === "Executive (Read-Only)") return "Viewer";
+    return role.name;
+  };
+
   const handleCreateInvite = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!inviteForm.email.trim()) return;
@@ -1633,7 +1693,7 @@ function AppShell() {
       try {
         const res = await wardenApi.createInvite({
           email: inviteForm.email.trim(),
-          role_name: targetRole?.name === "Super Admin" ? "SuperAdmin" : targetRole?.name === "Storekeeper" ? "Storekeeper" : "SiteSupervisor",
+          role_name: resolveBackendRoleName(targetRole),
           team_name: inviteForm.team.trim() || "Operations",
           expires_in_days: 7,
         });
@@ -1650,18 +1710,52 @@ function AppShell() {
       token,
       url: inviteUrl,
       email: inviteForm.email.trim(),
+      inviteeName: inviteForm.name.trim() || undefined,
       roleId: inviteForm.roleId,
       team: inviteForm.team.trim() || "Operations",
       managerId: inviteForm.managerId || null,
-      assignedSites: targetRole?.scopeMode === "ALL" ? [] : [inviteForm.siteId],
+      assignedSites: targetRole?.scopeMode === "ALL" ? [] : inviteForm.siteId ? [inviteForm.siteId] : [],
       status: "PENDING",
       expiresAt: "7 days",
     };
     setInvites((prev) => [created, ...prev]);
     closeModal();
-    setInviteForm((p) => ({ ...p, email: "" }));
-    pushToast(`Created invite link for ${created.email}`);
+    setInviteForm((p) => ({ ...p, name: "", email: "" }));
+    pushToast(`Created invite link for ${created.inviteeName || created.email}`);
     logAudit(`Sent invite link to ${created.email}`);
+  };
+
+  const handleRegenerateInvite = async (inv: InviteLink) => {
+    const origin = typeof window !== "undefined" ? window.location.origin : "https://warden007.vercel.app";
+    let token = `wd-${Math.random().toString(36).slice(2, 10)}`;
+    let nextId = `INV-${Date.now()}`;
+    let inviteUrl = `${origin}/invite/${token}`;
+    const targetRole = roles.find((r) => r.id === inv.roleId);
+    if (apiConnected) {
+      try {
+        const res = await wardenApi.createInvite({
+          email: inv.email,
+          role_name: resolveBackendRoleName(targetRole),
+          team_name: inv.team || "Operations",
+          expires_in_days: 7,
+        });
+        nextId = String(res.id);
+        token = res.token || token;
+        inviteUrl = `${origin}/invite/${token}`;
+      } catch (err) {
+        pushToast(err instanceof Error ? err.message : "Failed to regenerate invite");
+        return;
+      }
+    }
+    setInvites((prev) =>
+      prev.map((x) =>
+        x.id === inv.id
+          ? { ...x, id: nextId, token, url: inviteUrl, status: "PENDING", expiresAt: "7 days" }
+          : x
+      )
+    );
+    pushToast(`Regenerated invite link for ${inv.email}`);
+    logAudit(`Regenerated invite link for ${inv.email}`);
   };
 
   const handleOpenEditUserModal = (userId: string) => {
@@ -1692,12 +1786,27 @@ function AppShell() {
     logAudit(`Updated user ${editUserId} hierarchy`);
   };
 
-  const handleSaveRole = (e: React.FormEvent) => {
+  const handleSaveRole = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!roleForm.name.trim()) return;
+    const trimmed = roleForm.name.trim();
+    if (!trimmed) return;
+    let roleId = `role-${Date.now()}`;
+    let backendId: string | undefined;
+    if (apiConnected) {
+      try {
+        const res = await wardenApi.createRole({ name: trimmed, permission_codes: [] });
+        backendId = String(res.id);
+        roleId = backendId;
+      } catch (err) {
+        pushToast(err instanceof Error ? err.message : "Failed to create role");
+        return;
+      }
+    }
     const newRole: RoleDef = {
-      id: `role-${Date.now()}`,
-      name: roleForm.name.trim(),
+      id: roleId,
+      backendId,
+      backendName: trimmed,
+      name: trimmed,
       scopeMode: roleForm.scopeMode,
       assignedSites: roleForm.scopeMode === "ASSIGNED" && sites[0] ? [sites[0].id] : [],
       permissions: ["sites:view", "employees:view", "inventory:view"],
@@ -1706,6 +1815,44 @@ function AppShell() {
     setActiveModal(null);
     setRoleForm({ name: "", scopeMode: "ASSIGNED" });
     pushToast(`Created role "${newRole.name}"`);
+  };
+
+  const handleRenameRole = async (roleId: string, nextName: string) => {
+    const trimmed = nextName.trim();
+    const target = roles.find((r) => r.id === roleId);
+    if (!trimmed || !target || target.isSystem || target.id === "role-super-admin") return;
+    const remoteId = target.backendId || (isUuid(target.id) ? target.id : "");
+    if (apiConnected && remoteId) {
+      try {
+        await wardenApi.updateRole(remoteId, { name: trimmed });
+      } catch (err) {
+        pushToast(err instanceof Error ? err.message : "Failed to rename role");
+        return;
+      }
+    }
+    setRoles((prev) =>
+      prev.map((r) => (r.id === roleId ? { ...r, name: trimmed, backendName: trimmed } : r))
+    );
+    pushToast(`Renamed role to "${trimmed}"`);
+  };
+
+  const handleSaveBranding = async () => {
+    if (apiConnected) {
+      try {
+        await wardenApi.updateBranding({
+          org_name: branding.org_name,
+          logo_data_url: branding.logo_data_url,
+          accent_hex: branding.accent_hex,
+          glass_preset: branding.glass_preset,
+          default_mode: branding.default_mode,
+          currency_symbol: branding.currency_symbol,
+        });
+      } catch (err) {
+        pushToast(err instanceof Error ? err.message : "Failed to save appearance");
+        return;
+      }
+    }
+    pushToast("Saved organization & appearance");
   };
 
   const handleLockRun = () => {
@@ -1764,13 +1911,13 @@ function AppShell() {
     .join("");
 
   const pageMeta: Record<PageId, { title: string; sub: string }> = {
-    hub: { title: "Hub", sub: `${visibleSites.length} active ${t("warehouses", "sites").toLowerCase()} in your scope` },
-    sites: { title: t("warehouses", "Sites"), sub: "Record on-site attendance, manage staff, and view roles" },
-    employees: { title: t("employees", "Employees"), sub: "Manage employee records, KYC IDs, photos, and work shifts" },
+    hub: { title: "Hub", sub: `${visibleSites.length} active sites in your scope` },
+    sites: { title: "Sites", sub: "Record on-site attendance, manage staff, and view roles" },
+    employees: { title: "Staff", sub: "Manage staff records, KYC IDs, photos, and work shifts" },
     inventory: { title: "Site stock", sub: "Track stock sent to sites for use and view all moves" },
     payroll: { title: "Wages", sub: "Calculate pay runs, custom rules, and exit settlements" },
     users: { title: "Users", sub: "Manage user accounts, teams, reporting tree, and invite links" },
-    studio: { title: "Studio", sub: "Set role access, site scopes, and org branding" },
+    studio: { title: "Studio", sub: "Set role access, site scopes, and organization appearance" },
   };
 
   // Extract invite token or route mode (/signup, /login, /invite/<token>)
@@ -1851,7 +1998,7 @@ function AppShell() {
           </div>
 
           <nav className="nav-list" aria-label="Main navigation">
-            {navItems.map((item, idx) => (
+            {navItems.map((item) => (
               <button
                 key={item.id}
                 type="button"
@@ -1874,7 +2021,6 @@ function AppShell() {
                   {item.icon}
                   <span className="truncate">{item.label}</span>
                 </span>
-                <span className="keycap">{idx + 1}</span>
               </button>
             ))}
           </nav>
@@ -2017,6 +2163,18 @@ function AppShell() {
               </>
             )}
 
+            {liveUser && (
+              <div
+                className="chip chip-neutral"
+                style={{ maxWidth: 220, overflow: "hidden" }}
+                title={`${liveUser.full_name} (${activeRole.name})`}
+              >
+                <span className="truncate" style={{ fontWeight: 600 }}>{liveUser.full_name}</span>
+                <span style={{ opacity: 0.5 }}>·</span>
+                <span className="truncate" style={{ opacity: 0.8 }}>{activeRole.name}</span>
+              </div>
+            )}
+
             <button
               type="button"
               className="btn btn-secondary glass-interactive"
@@ -2085,7 +2243,7 @@ function AppShell() {
               steps={[
                 { id: "org", label: "Set up organization", done: true, onClick: () => setPage("studio") },
                 { id: "site", label: "Create first site", done: sites.length > 0, onClick: () => setActiveModal("site") },
-                { id: "emp", label: "Add first employee", done: employees.length > 0, onClick: () => handleOpenEmployeeModal(null, selectedSiteId) },
+                { id: "emp", label: "Add first staff", done: employees.length > 0, onClick: () => handleOpenEmployeeModal(null, selectedSiteId) },
                 { id: "sku", label: "Add first SKU", done: items.length > 0, onClick: () => handleOpenItemModal(null) },
                 { id: "inv", label: "Invite a teammate", done: invites.length > 0, onClick: () => setActiveModal("invite") },
               ]}
@@ -2108,6 +2266,17 @@ function AppShell() {
               auditLog={audit}
               canViewInventory={hasPerm("inventory:view")}
               canMoveInventory={hasPerm("inventory:move")}
+              canCreateSite={hasPerm("sites:create")}
+              canCrudEmployees={hasPerm("employees:crud")}
+              canManageUsers={hasPerm("users:manage")}
+              onCreateSite={() => setActiveModal("site")}
+              onAddStaff={() => handleOpenEmployeeModal(null, selectedSiteId)}
+              onPostStockMove={() => {
+                const firstSku = items.find((it) => it.active)?.sku || "";
+                setStockForm((p) => ({ ...p, sku: p.sku || firstSku, qty: p.qty || "1" }));
+                setActiveModal("stock");
+              }}
+              onInviteTeammate={() => setActiveModal("invite")}
               onNavigateInventory={() => setPage("inventory")}
               onQuickRestock={(sku: string) => {
                 setStockForm((p) => ({ ...p, sku, purpose: "RECEIPT", qty: "25", note: "Low-stock restock" }));
@@ -2301,7 +2470,7 @@ function AppShell() {
                 if (navigator.clipboard) navigator.clipboard.writeText(url).catch(() => {});
                 pushToast("Copied invite link");
               }}
-              onTestInviteOnboarding={(inv) => setOnboardingState({ mode: "invite", invite: inv })}
+              onRegenerateInvite={handleRegenerateInvite}
               onRevokeInvite={async (inviteId) => {
                 if (apiConnected && isUuid(inviteId)) {
                   await wardenApi.revokeInvite(inviteId).catch(() => undefined);
@@ -2345,7 +2514,7 @@ function AppShell() {
               onTogglePermission={(roleId, perm) =>
                 setRoles((prev) =>
                   prev.map((r) => {
-                    if (r.id !== roleId) return r;
+                    if (r.id !== roleId || r.isSystem) return r;
                     const exists = r.permissions.includes(perm);
                     return {
                       ...r,
@@ -2356,6 +2525,8 @@ function AppShell() {
                   })
                 )
               }
+              onRenameRole={handleRenameRole}
+              onSaveBranding={handleSaveBranding}
               onPreviewRole={(roleId) => {
                 setActiveRoleId(roleId);
                 const r = roles.find((x) => x.id === roleId);
@@ -2380,7 +2551,7 @@ function AppShell() {
           <div className="row-between">
             <h2 className="section-title">
               {activeModal === "site" && "Create work site"}
-              {activeModal === "employee" && (editingEmpId ? "Edit employee" : "Add employee")}
+              {activeModal === "employee" && (editingEmpId ? "Edit staff" : "Add staff")}
               {activeModal === "shift" && (editingShiftId ? "Edit shift" : "New work shift")}
               {activeModal === "rule" && "New custom wage rule"}
               {activeModal === "stock" && "Post stock movement"}
@@ -2474,7 +2645,7 @@ function AppShell() {
                   />
                 </div>
                 <div>
-                  <label className="field-label">{t("department", "Department")}</label>
+                  <label className="field-label">Department</label>
                   <input
                     className="field-input"
                     value={empForm.dept}
@@ -2484,7 +2655,7 @@ function AppShell() {
               </div>
               <div className="grid-2">
                 <div>
-                  <label className="field-label">{t("warehouse", "Site")}</label>
+                  <label className="field-label">Site</label>
                   <select
                     className="field-input"
                     value={empForm.siteId}
@@ -3007,6 +3178,10 @@ function AppShell() {
           
           {activeModal === "invite" && (
             <form onSubmit={handleCreateInvite} className="stack-4">
+              <div>
+                <label className="field-label">Full name (optional)</label>
+                <input className="field-input" placeholder="e.g., Amit Verma" value={inviteForm.name} onChange={(e) => setInviteForm((p) => ({ ...p, name: e.target.value }))} />
+              </div>
               <div>
                 <label className="field-label">Invitee work email</label>
                 <input type="email" required className="field-input" placeholder="name@company.in" value={inviteForm.email} onChange={(e) => setInviteForm((p) => ({ ...p, email: e.target.value }))} />

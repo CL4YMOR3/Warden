@@ -31,7 +31,7 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({
   onToggleItemActive,
   onReverseLedger,
 }) => {
-  const { t, formatMoney } = useTheme();
+  const { formatMoney } = useTheme();
   const [tab, setTab] = useState<"stock" | "ledger" | "items">("stock");
   const [siteFilter, setSiteFilter] = useState("ALL");
   const [lowOnly, setLowOnly] = useState(false);
@@ -146,7 +146,7 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({
                 <tr>
                   <th aria-sort={sortAttr("sku")}><button type="button" onClick={() => toggleSort("sku")}>SKU</button></th>
                   <th aria-sort={sortAttr("name")}><button type="button" onClick={() => toggleSort("name")}>Item &amp; batch</button></th>
-                  <th>{t("warehouse")} &amp; bin</th>
+                  <th>Site &amp; bin</th>
                   <th aria-sort={sortAttr("onHand")}><button type="button" onClick={() => toggleSort("onHand")}>On hand</button></th>
                   <th>Reorder level</th>
                   <th aria-sort={sortAttr("unitCost")}><button type="button" onClick={() => toggleSort("unitCost")}>Unit cost</button></th>
@@ -212,7 +212,7 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({
                   <th>Timestamp</th>
                   <th>Purpose</th>
                   <th>SKU</th>
-                  <th>{t("warehouse")}</th>
+                  <th>Site</th>
                   <th>Change</th>
                   <th>Balance</th>
                   <th>Note</th>

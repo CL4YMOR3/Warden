@@ -45,7 +45,7 @@ export const WagesPage: React.FC<WagesPageProps> = ({
   onRequestLockRun,
   onExportCsv,
 }) => {
-  const { t, formatMoney } = useTheme();
+  const { formatMoney } = useTheme();
   const [tab, setTab] = useState<"runs" | "rules">("runs");
   const [empFilter, setEmpFilter] = useState<"ALL" | "EXIT">("ALL");
   const [selectedEmpId, setSelectedEmpId] = useState<string>(employees[0]?.id || "");
@@ -157,7 +157,7 @@ export const WagesPage: React.FC<WagesPageProps> = ({
               <p className="kpi-foot">{activeRun.period}</p>
             </article>
             <article className="surface-card">
-              <p className="kpi-label">{t("employees", "Employees")} in view</p>
+              <p className="kpi-label">Staff in view</p>
               <p className="kpi-value mono tabular" style={{ marginTop: 8 }}>
                 {rows.length}
               </p>
@@ -202,8 +202,8 @@ export const WagesPage: React.FC<WagesPageProps> = ({
                 <table className="data-table">
                   <thead>
                     <tr>
-                      <th>{t("employee", "Employee")}</th>
-                      <th>{t("warehouse", "Site")}</th>
+                      <th>Staff</th>
+                      <th>Site</th>
                       <th className="text-right">Gross</th>
                       <th className="text-right">Deductions</th>
                       <th className="text-right">Net pay</th>

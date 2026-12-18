@@ -1,6 +1,6 @@
 import { LiquidSegmentedControl } from "../components/LiquidSegmentedControl";
 import React, { useState } from "react";
-import { Check, Eye, Leaf, Plus, UploadSimple as Upload } from "@phosphor-icons/react";
+import { Check, Eye, PencilSimple, Plus, UploadSimple as Upload } from "@phosphor-icons/react";
 import { ClientBranding, useTheme } from "../context/ThemeContext";
 import { ALL_PERMISSIONS, PermissionId, RoleDef, WorkSite } from "../data/v5Store";
 
@@ -13,8 +13,10 @@ interface StudioPageProps {
   onToggleScopeMode: (roleId: string) => void;
   onToggleSiteAssignment: (roleId: string, siteId: string) => void;
   onTogglePermission: (roleId: string, perm: PermissionId) => void;
+  onRenameRole: (roleId: string, nextName: string) => void | Promise<void>;
   onPreviewRole: (roleId: string) => void;
   onOpenRoleModal: () => void;
+  onSaveBranding: () => void | Promise<void>;
   onToast: (msg: string) => void;
 }
 
@@ -29,12 +31,17 @@ export const StudioPage: React.FC<StudioPageProps> = ({
   onToggleScopeMode,
   onToggleSiteAssignment,
   onTogglePermission,
+  onRenameRole,
   onPreviewRole,
   onOpenRoleModal,
+  onSaveBranding,
   onToast,
 }) => {
   const { branding, setBranding } = useTheme();
   const [tab, setTab] = useState<"rbac" | "branding">("rbac");
+  const [editingRoleId, setEditingRoleId] = useState<string | null>(null);
+  const [draftRoleName, setDraftRoleName] = useState("");
+  const [savingBranding, setSavingBranding] = useState(false);
 
   const handleLogoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -49,21 +56,9 @@ export const StudioPage: React.FC<StudioPageProps> = ({
     reader.readAsDataURL(file);
   };
 
-  const applyTeaEstatePreset = () => {
-    setBranding((prev) => ({
-      ...prev,
-      org_name: "James Warren Tea Estates",
-      accent_hex: "#0f766e",
-      terminology: {
-        warehouse: "Garden",
-        warehouses: "Gardens",
-        department: "Division",
-        employee: "Worker",
-        employees: "Workers",
-      },
-    }));
-    onToast("Applied Tea Estate terminology preset");
-  };
+  const isProtectedSuperAdmin = (role: RoleDef) =>
+    role.id === "role-super-admin" ||
+    role.name.toLowerCase().replace(/\s+/g, "") === "superadmin";
 
   return (
     <div className="stack-5">
@@ -75,22 +70,13 @@ export const StudioPage: React.FC<StudioPageProps> = ({
           onChange={setTab}
           options={[
             { value: "rbac", label: "Roles & site scope" },
-            { value: "branding", label: "Org branding & Liquid Glass" },
+            { value: "branding", label: "Organization & appearance" },
           ]}
         />
 
         {tab === "rbac" && canManageRbac && (
-          <button type="button" className="btn btn-primary" onClick={onOpenRoleModal}>
+          <button type="button" className="btn btn-primary glass-interactive" onClick={onOpenRoleModal}>
             <Plus size={14} /> New custom role
-          </button>
-        )}
-        {tab === "branding" && canEditBranding && (
-          <button
-            type="button"
-            className="btn btn-secondary"
-            onClick={applyTeaEstatePreset}
-          >
-            <Leaf size={15} weight="duotone" /> Tea estate preset
           </button>
         )}
       </div>
@@ -99,14 +85,74 @@ export const StudioPage: React.FC<StudioPageProps> = ({
         <section className="grid-2" aria-label="Role definitions">
           {roles.map((role) => {
             const isCurrent = role.id === activeRoleId;
+            const isSuperAdmin = isProtectedSuperAdmin(role);
+            const isEditing = editingRoleId === role.id;
             return (
               <article key={role.id} className="surface-panel p-5 stack-4">
-                <div className="row-between">
-                  <div>
-                    <h2 className="section-title">{role.name}</h2>
+                <div className="row-between" style={{ alignItems: "flex-start" }}>
+                  <div style={{ flex: 1, minWidth: 0 }}>
+                    {isEditing ? (
+                      <div className="row-gap-2">
+                        <input
+                          className="field-input"
+                          aria-label="Role name"
+                          value={draftRoleName}
+                          onChange={(e) => setDraftRoleName(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter" && draftRoleName.trim().length >= 2) {
+                              e.preventDefault();
+                              void onRenameRole(role.id, draftRoleName.trim());
+                              setEditingRoleId(null);
+                            } else if (e.key === "Escape") {
+                              setEditingRoleId(null);
+                            }
+                          }}
+                          style={{ padding: "5px 10px", fontSize: 13.5 }}
+                        />
+                        <button
+                          type="button"
+                          className="btn btn-primary btn-sm"
+                          disabled={draftRoleName.trim().length < 2}
+                          onClick={() => {
+                            void onRenameRole(role.id, draftRoleName.trim());
+                            setEditingRoleId(null);
+                          }}
+                        >
+                          Save
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-sm"
+                          onClick={() => setEditingRoleId(null)}
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="row-gap-2">
+                        <h2 className="section-title">{role.name}</h2>
+                        {canManageRbac && !isSuperAdmin && (
+                          <button
+                            type="button"
+                            className="btn btn-ghost btn-sm"
+                            style={{ padding: "2px 6px", fontSize: 12 }}
+                            onClick={() => {
+                              setEditingRoleId(role.id);
+                              setDraftRoleName(role.name);
+                            }}
+                            title="Edit role name"
+                          >
+                            <PencilSimple size={13} weight="duotone" aria-hidden="true" /> Edit name
+                          </button>
+                        )}
+                        {isSuperAdmin && (
+                          <span className="status-pill status-ok">Protected</span>
+                        )}
+                      </div>
+                    )}
                     <p className="section-sub">
                       {role.scopeMode === "ALL"
-                        ? "Access to all work sites"
+                        ? "Access to all sites"
                         : `Scoped to ${role.assignedSites.length} site(s)`}
                     </p>
                   </div>
@@ -124,7 +170,7 @@ export const StudioPage: React.FC<StudioPageProps> = ({
                     <span className="field-label" style={{ margin: 0 }}>
                       Site scope
                     </span>
-                    {canManageRbac && (
+                    {canManageRbac && !isSuperAdmin && (
                       <button
                         type="button"
                         className="btn btn-ghost btn-sm"
@@ -166,7 +212,7 @@ export const StudioPage: React.FC<StudioPageProps> = ({
                         <button
                           key={perm.id}
                           type="button"
-                          disabled={!canManageRbac}
+                          disabled={!canManageRbac || isSuperAdmin}
                           className={`perm-chip ${has ? "on" : ""}`}
                           onClick={() => onTogglePermission(role.id, perm.id)}
                         >
@@ -181,45 +227,39 @@ export const StudioPage: React.FC<StudioPageProps> = ({
           })}
         </section>
       ) : (
-        <section className="grid-12">
-          <div className="surface-panel p-5 col-7 stack-4">
-            <h2 className="section-title">Organization identity &amp; surface</h2>
+        <section className="surface-panel p-5 stack-5" style={{ maxWidth: 680 }}>
+          <div>
+            <h2 className="section-title">Organization &amp; appearance</h2>
+            <p className="section-sub">
+              Update company identity, currency, accent color, and surface appearance
+            </p>
+          </div>
 
-            <div className="grid-2">
-              <div>
-                <label className="field-label" htmlFor="org-name-input">
-                  Organization name
-                </label>
-                <input
-                  id="org-name-input"
-                  className="field-input"
-                  disabled={!canEditBranding}
-                  value={branding.org_name}
-                  onChange={(e) =>
-                    setBranding((p) => ({ ...p, org_name: e.target.value }))
-                  }
-                />
-              </div>
-              <div>
-                <label className="field-label" htmlFor="app-title-input">
-                  Workspace title
-                </label>
-                <input
-                  id="app-title-input"
-                  className="field-input"
-                  disabled={!canEditBranding}
-                  value={branding.app_title}
-                  onChange={(e) =>
-                    setBranding((p) => ({ ...p, app_title: e.target.value }))
-                  }
-                />
-              </div>
-            </div>
-
+          <div className="grid-2">
             <div>
-              <span className="field-label">Organization logo</span>
+              <label className="field-label" htmlFor="org-name-input">
+                Organization name
+              </label>
+              <input
+                id="org-name-input"
+                className="field-input"
+                disabled={!canEditBranding}
+                value={branding.org_name}
+                onChange={(e) =>
+                  setBranding((p) => ({ ...p, org_name: e.target.value }))
+                }
+              />
+            </div>
+            <div>
+              <span className="field-label">Company logo</span>
               <div className="row-gap-3">
-                <label className="btn btn-secondary btn-sm" style={{ cursor: "pointer" }}>
+                <img
+                  src={branding.logo_data_url || "/warden-logo.png"}
+                  alt={branding.org_name || "Warden"}
+                  className="auth-logo-img"
+                  style={{ width: 34, height: 34 }}
+                />
+                <label className="btn btn-secondary btn-sm glass-interactive" style={{ cursor: "pointer" }}>
                   <Upload size={13} /> Upload logo
                   <input
                     type="file"
@@ -236,135 +276,129 @@ export const StudioPage: React.FC<StudioPageProps> = ({
                     disabled={!canEditBranding}
                     onClick={() => setBranding((p) => ({ ...p, logo_data_url: "" }))}
                   >
-                    Remove logo
+                    Reset
                   </button>
                 )}
               </div>
             </div>
+          </div>
 
-            <div className="grid-3">
-              <div>
-                <label className="field-label" htmlFor="surface-select">
-                  Surface material
-                </label>
-                <select
-                  id="surface-select"
-                  className="field-input"
-                  disabled={!canEditBranding}
-                  value={branding.glass_preset}
-                  onChange={(e) =>
-                    setBranding((p) => ({
-                      ...p,
-                      glass_preset: e.target.value as ClientBranding["glass_preset"],
-                    }))
-                  }
-                >
-                  <option value="liquid-glass">Liquid glass</option>
-                  <option value="crisp">Crisp solid</option>
-                  <option value="matte">Matte</option>
-                </select>
-              </div>
-              <div>
-                <label className="field-label" htmlFor="mode-select">
-                  Color scheme
-                </label>
-                <select
-                  id="mode-select"
-                  className="field-input"
-                  disabled={!canEditBranding}
-                  value={branding.default_mode}
-                  onChange={(e) =>
-                    setBranding((p) => ({
-                      ...p,
-                      default_mode: e.target.value as ClientBranding["default_mode"],
-                    }))
-                  }
-                >
-                  <option value="light">Light</option>
-                  <option value="system">System</option>
-                  <option value="dark">Dark</option>
-                </select>
-              </div>
-              <div>
-                <label className="field-label" htmlFor="currency-select">
-                  Currency
-                </label>
-                <select
-                  id="currency-select"
-                  className="field-input"
-                  disabled={!canEditBranding}
-                  value={branding.currency_code}
-                  onChange={(e) => {
-                    const code = e.target.value as ClientBranding["currency_code"];
-                    const sym = code === "INR" ? "₹" : code === "GBP" ? "£" : "$";
-                    setBranding((p) => ({
-                      ...p,
-                      currency_code: code,
-                      currency_symbol: sym,
-                    }));
-                  }}
-                >
-                  <option value="INR">INR (₹)</option>
-                  <option value="USD">USD ($)</option>
-                  <option value="GBP">GBP (£)</option>
-                </select>
-              </div>
-            </div>
-
+          <div className="grid-3">
             <div>
-              <span className="field-label">Accent color</span>
-              <div className="row-gap-2">
-                {ACCENT_SWATCHES.map((hex) => (
-                  <button
-                    key={hex}
-                    type="button"
-                    disabled={!canEditBranding}
-                    aria-label={`Accent ${hex}`}
-                    onClick={() => setBranding((p) => ({ ...p, accent_hex: hex }))}
-                    style={{
-                      width: 28,
-                      height: 28,
-                      borderRadius: 999,
-                      background: hex,
-                      border:
-                        branding.accent_hex === hex
-                          ? "2px solid var(--text-primary)"
-                          : "1px solid var(--border-strong)",
-                      cursor: "pointer",
-                    }}
-                  />
-                ))}
-              </div>
+              <label className="field-label" htmlFor="currency-select">
+                Currency
+              </label>
+              <select
+                id="currency-select"
+                className="field-input"
+                disabled={!canEditBranding}
+                value={branding.currency_code}
+                onChange={(e) => {
+                  const code = e.target.value as ClientBranding["currency_code"];
+                  const sym = code === "INR" ? "₹" : code === "GBP" ? "£" : "$";
+                  setBranding((p) => ({
+                    ...p,
+                    currency_code: code,
+                    currency_symbol: sym,
+                  }));
+                }}
+              >
+                <option value="INR">INR (₹)</option>
+                <option value="USD">USD ($)</option>
+                <option value="GBP">GBP (£)</option>
+              </select>
+            </div>
+            <div>
+              <label className="field-label" htmlFor="mode-select">
+                Theme
+              </label>
+              <select
+                id="mode-select"
+                className="field-input"
+                disabled={!canEditBranding}
+                value={branding.default_mode}
+                onChange={(e) =>
+                  setBranding((p) => ({
+                    ...p,
+                    default_mode: e.target.value as ClientBranding["default_mode"],
+                  }))
+                }
+              >
+                <option value="light">Light</option>
+                <option value="system">System</option>
+                <option value="dark">Dark</option>
+              </select>
+            </div>
+            <div>
+              <label className="field-label" htmlFor="surface-select">
+                Surface style
+              </label>
+              <select
+                id="surface-select"
+                className="field-input"
+                disabled={!canEditBranding}
+                value={branding.glass_preset === "matte" ? "crisp" : branding.glass_preset}
+                onChange={(e) =>
+                  setBranding((p) => ({
+                    ...p,
+                    glass_preset: e.target.value as ClientBranding["glass_preset"],
+                  }))
+                }
+              >
+                <option value="liquid-glass">Liquid glass</option>
+                <option value="crisp">Crisp</option>
+              </select>
             </div>
           </div>
 
-          <div className="surface-panel p-5 col-5 stack-4">
-            <h2 className="section-title">Domain terminology</h2>
-            <p className="section-sub">
-              Rename core entities across navigation, tables, and reports.
-            </p>
-            {(["warehouse", "warehouses", "department", "employee", "employees"] as const).map(
-              (key) => (
-                <div key={key}>
-                  <label className="field-label" htmlFor={`term-${key}`}>
-                    {key}
-                  </label>
-                  <input
-                    id={`term-${key}`}
-                    className="field-input"
-                    disabled={!canEditBranding}
-                    value={branding.terminology[key] || ""}
-                    onChange={(e) =>
-                      setBranding((p) => ({
-                        ...p,
-                        terminology: { ...p.terminology, [key]: e.target.value },
-                      }))
-                    }
-                  />
-                </div>
-              )
-            )}
+          <div>
+            <span className="field-label">Accent color</span>
+            <div className="row-gap-2">
+              {ACCENT_SWATCHES.map((hex) => (
+                <button
+                  key={hex}
+                  type="button"
+                  disabled={!canEditBranding}
+                  aria-label={`Accent ${hex}`}
+                  onClick={() => setBranding((p) => ({ ...p, accent_hex: hex }))}
+                  style={{
+                    width: 28,
+                    height: 28,
+                    borderRadius: 999,
+                    background: hex,
+                    border:
+                      branding.accent_hex === hex
+                        ? "2px solid var(--text-primary)"
+                        : "1px solid var(--border-strong)",
+                    cursor: "pointer",
+                  }}
+                />
+              ))}
+            </div>
           </div>
+
+          {canEditBranding && (
+            <div className="row-between" style={{ paddingTop: 8, borderTop: "1px solid var(--border-subtle)" }}>
+              <span className="muted" style={{ fontSize: 12.5 }}>
+                Changes apply immediately and save to your organization workspace
+              </span>
+              <button
+                type="button"
+                className="btn btn-primary glass-interactive"
+                disabled={savingBranding}
+                onClick={async () => {
+                  setSavingBranding(true);
+                  try {
+                    await onSaveBranding();
+                  } finally {
+                    setSavingBranding(false);
+                  }
+                }}
+              >
+                {savingBranding ? "Saving..." : "Save changes"}
+              </button>
+            </div>
+          )}
         </section>
       )}
     </div>

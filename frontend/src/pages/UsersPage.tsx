@@ -1,14 +1,15 @@
 import React, { useState } from "react";
 import {
+  ArrowsClockwise,
   Check,
   Copy,
   LinkSimple,
   PencilSimple,
-  Play,
   Plus,
   Prohibit,
   TreeStructure,
   UsersThree,
+  WhatsappLogo,
 } from "@phosphor-icons/react";
 import { LiquidSegmentedControl } from "../components/LiquidSegmentedControl";
 import { InviteLink, RoleDef, UserAccount, WorkSite } from "../data/v5Store";
@@ -23,7 +24,7 @@ interface UsersPageProps {
   onOpenEditUserModal: (userId: string) => void;
   onToggleUserStatus: (userId: string) => void;
   onCopyInviteLink: (url: string) => void;
-  onTestInviteOnboarding: (invite: InviteLink) => void;
+  onRegenerateInvite: (invite: InviteLink) => void;
   onRevokeInvite: (inviteId: string) => void;
 }
 
@@ -37,10 +38,11 @@ export const UsersPage: React.FC<UsersPageProps> = ({
   onOpenEditUserModal,
   onToggleUserStatus,
   onCopyInviteLink,
-  onTestInviteOnboarding,
+  onRegenerateInvite,
   onRevokeInvite,
 }) => {
   const [tab, setTab] = useState<"users" | "org" | "invites">("users");
+  const [copiedId, setCopiedId] = useState<string | null>(null);
   const q = searchQuery.toLowerCase();
 
   const roleName = (id: string) => roles.find((r) => r.id === id)?.name || id;
@@ -254,60 +256,89 @@ export const UsersPage: React.FC<UsersPageProps> = ({
                 </tr>
               </thead>
               <tbody>
-                {invites.map((inv) => (
-                  <tr key={inv.id} style={{ opacity: inv.status === "REVOKED" ? 0.55 : 1 }}>
-                    <td>
-                      <div style={{ fontWeight: 500 }}>{inv.email}</div>
-                      <div className="mono muted" style={{ fontSize: 11.5 }}>{inv.id} · Expires {inv.expiresAt}</div>
-                    </td>
-                    <td><span className="status-pill status-neutral">{roleName(inv.roleId)}</span></td>
-                    <td>
-                      <div className="secondary">{inv.team}</div>
-                      <div className="muted" style={{ fontSize: 11.5 }}>Reports to {userName(inv.managerId)}</div>
-                    </td>
-                    <td>
-                      <span className="mono muted" style={{ fontSize: 12, display: "inline-flex", alignItems: "center", gap: 6 }}>
-                        <LinkSimple size={13} /> {inv.url}
-                      </span>
-                    </td>
-                    <td>
-                      <span className={`status-pill ${inv.status === "ACCEPTED" ? "status-ok" : inv.status === "PENDING" ? "status-warn" : "status-err"}`}>
-                        {inv.status === "ACCEPTED" && <Check size={12} />}
-                        {inv.status}
-                      </span>
-                    </td>
-                    <td className="text-right">
-                      {inv.status === "PENDING" ? (
-                        <div className="row-gap-2" style={{ justifyContent: "flex-end" }}>
-                          <button
-                            type="button"
-                            className="btn btn-secondary btn-sm glass-interactive"
-                            onClick={() => onCopyInviteLink(inv.url)}
-                          >
-                            <Copy size={13} /> Copy
-                          </button>
-                          <button
-                            type="button"
-                            className="btn btn-primary btn-sm glass-interactive"
-                            onClick={() => onTestInviteOnboarding(inv)}
-                          >
-                            <Play size={13} weight="fill" /> Open onboarding
-                          </button>
-                          <button
-                            type="button"
-                            className="btn btn-ghost btn-sm"
-                            onClick={() => onRevokeInvite(inv.id)}
-                            title="Revoke link"
-                          >
-                            <Prohibit size={14} />
-                          </button>
-                        </div>
-                      ) : (
-                        <span className="muted" style={{ fontSize: 12 }}>—</span>
-                      )}
-                    </td>
-                  </tr>
-                ))}
+                {invites.map((inv) => {
+                  const isCopied = copiedId === inv.id;
+                  const waText = encodeURIComponent(
+                    `Join our Warden workspace (${roleName(inv.roleId)} · ${inv.team}): ${inv.url}`
+                  );
+                  return (
+                    <tr key={inv.id} style={{ opacity: inv.status === "REVOKED" ? 0.65 : 1 }}>
+                      <td>
+                        {inv.inviteeName && <div style={{ fontWeight: 600 }}>{inv.inviteeName}</div>}
+                        <div style={{ fontWeight: inv.inviteeName ? 400 : 500 }}>{inv.email}</div>
+                        <div className="mono muted" style={{ fontSize: 11.5 }}>Expires {inv.expiresAt}</div>
+                      </td>
+                      <td><span className="status-pill status-neutral">{roleName(inv.roleId)}</span></td>
+                      <td>
+                        <div className="secondary">{inv.team}</div>
+                        <div className="muted" style={{ fontSize: 11.5 }}>Reports to {userName(inv.managerId)}</div>
+                      </td>
+                      <td>
+                        <span className="mono muted" style={{ fontSize: 12, display: "inline-flex", alignItems: "center", gap: 6, maxWidth: 260 }} title={inv.url}>
+                          <LinkSimple size={13} style={{ flexShrink: 0 }} />
+                          <span className="truncate">{inv.url}</span>
+                        </span>
+                      </td>
+                      <td>
+                        <span className={`status-pill ${inv.status === "ACCEPTED" ? "status-ok" : inv.status === "PENDING" ? "status-warn" : "status-err"}`}>
+                          {inv.status === "ACCEPTED" && <Check size={12} />}
+                          {inv.status}
+                        </span>
+                      </td>
+                      <td className="text-right">
+                        {inv.status === "PENDING" ? (
+                          <div className="row-gap-2" style={{ justifyContent: "flex-end", flexWrap: "nowrap" }}>
+                            <button
+                              type="button"
+                              className="btn btn-secondary btn-sm glass-interactive"
+                              style={{ whiteSpace: "nowrap" }}
+                              onClick={() => {
+                                onCopyInviteLink(inv.url);
+                                setCopiedId(inv.id);
+                                window.setTimeout(() => setCopiedId((cur) => (cur === inv.id ? null : cur)), 1800);
+                              }}
+                            >
+                              {isCopied ? <Check size={13} /> : <Copy size={13} />}
+                              {isCopied ? "Copied" : "Copy link"}
+                            </button>
+                            <a
+                              href={`https://wa.me/?text=${waText}`}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="btn btn-secondary btn-sm glass-interactive"
+                              style={{ whiteSpace: "nowrap", textDecoration: "none" }}
+                              title="Share on WhatsApp"
+                            >
+                              <WhatsappLogo size={14} weight="duotone" /> WhatsApp
+                            </a>
+                            <button
+                              type="button"
+                              className="btn btn-ghost btn-sm"
+                              style={{ whiteSpace: "nowrap", color: "var(--status-err)" }}
+                              onClick={() => onRevokeInvite(inv.id)}
+                              title="Revoke link"
+                            >
+                              <Prohibit size={14} /> Revoke
+                            </button>
+                          </div>
+                        ) : inv.status === "REVOKED" ? (
+                          <div className="row-gap-2" style={{ justifyContent: "flex-end", flexWrap: "nowrap" }}>
+                            <button
+                              type="button"
+                              className="btn btn-secondary btn-sm glass-interactive"
+                              style={{ whiteSpace: "nowrap" }}
+                              onClick={() => onRegenerateInvite(inv)}
+                            >
+                              <ArrowsClockwise size={13} /> Regenerate
+                            </button>
+                          </div>
+                        ) : (
+                          <span className="muted" style={{ fontSize: 12 }}>Onboarded</span>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>
