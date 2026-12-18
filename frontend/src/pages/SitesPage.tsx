@@ -26,6 +26,7 @@ interface SitesPageProps {
   onOpenLeaveModal: (siteId: string) => void;
   onUpdateLeaveStatus: (leaveId: string, status: "APPROVED" | "REJECTED") => void;
   onOpenClaimModal: (siteId: string) => void;
+  onCreateSite?: () => void;
 }
 
 export const SitesPage: React.FC<SitesPageProps> = ({
@@ -50,6 +51,7 @@ export const SitesPage: React.FC<SitesPageProps> = ({
   onOpenLeaveModal,
   onUpdateLeaveStatus,
   onOpenClaimModal,
+  onCreateSite,
 }) => {
   const { t, formatMoney } = useTheme();
   const [tab, setTab] = useState<"attendance" | "employees" | "leaves" | "roles">("attendance");
@@ -57,7 +59,23 @@ export const SitesPage: React.FC<SitesPageProps> = ({
   const [scanState, setScanState] = useState<"idle" | "scanning" | "verified">("idle");
 
   const activeSite = sites.find((s) => s.id === selectedSiteId) || sites[0];
-  if (!activeSite) return <div className="surface-panel p-5">No sites assigned to this role.</div>;
+  if (!activeSite) {
+    return (
+      <div className="surface-panel p-6 stack-4" style={{ alignItems: "flex-start" }}>
+        <div>
+          <h2 className="section-title">No {t("warehouses", "sites").toLowerCase()} yet</h2>
+          <p className="section-sub">
+            Create your first work site to start tracking on-site attendance, staff assignments, and site stock.
+          </p>
+        </div>
+        {onCreateSite && (
+          <button type="button" className="btn btn-primary glass-interactive" onClick={onCreateSite}>
+            <Plus size={15} weight="bold" aria-hidden="true" /> Create site
+          </button>
+        )}
+      </div>
+    );
+  }
 
   const q = searchQuery.toLowerCase();
   const siteEmps = employees.filter(

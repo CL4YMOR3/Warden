@@ -1,5 +1,5 @@
 import React, { useEffect, useId, useState } from "react";
-import { Eye, EyeSlash, Key, LockKey, ShieldCheck } from "@phosphor-icons/react";
+import { ArrowClockwise, Buildings, Eye, EyeSlash, IdentificationCard, Package } from "@phosphor-icons/react";
 import { API_BASE, tokenStore, wardenApi } from "../api/client";
 import { LiquidSegmentedControl } from "./LiquidSegmentedControl";
 
@@ -20,6 +20,7 @@ interface Props {
   initialMode?: "login" | "signup" | "invite";
   inviteToken?: string;
   onAuthenticated: (user: LiveAuthUser) => void;
+  onRetryConnection?: () => void;
 }
 
 type AuthMode = "signup" | "invite" | "login";
@@ -30,16 +31,16 @@ export const AuthGate: React.FC<Props> = ({
   initialMode,
   inviteToken,
   onAuthenticated,
+  onRetryConnection,
 }) => {
   const allowSuperAdminSignup = needsSuperAdmin;
 
   const resolveInitialMode = (): AuthMode => {
     if (inviteToken) return "invite";
     if (initialMode === "invite") return "invite";
-    if (allowSuperAdminSignup) {
-      return initialMode === "login" ? "login" : "signup";
-    }
-    return "login";
+    if (initialMode === "signup" && allowSuperAdminSignup) return "signup";
+    if (initialMode === "login") return "login";
+    return allowSuperAdminSignup ? "signup" : "login";
   };
 
   const [mode, setMode] = useState<AuthMode>(resolveInitialMode);
@@ -53,14 +54,13 @@ export const AuthGate: React.FC<Props> = ({
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
 
-  // Sync mode when bootstrap status resolves or updates
   useEffect(() => {
     if (!allowSuperAdminSignup && mode === "signup") {
       setMode(inviteToken ? "invite" : "login");
-    } else if (allowSuperAdminSignup && !inviteToken && initialMode !== "login" && mode !== "signup") {
+    } else if (allowSuperAdminSignup && !inviteToken && initialMode !== "login" && mode === "login") {
       setMode("signup");
     }
-  }, [allowSuperAdminSignup, inviteToken, initialMode, mode]);
+  }, [allowSuperAdminSignup, inviteToken, initialMode]);
 
   const idPrefix = useId();
   const orgId = `${idPrefix}-org`;
@@ -106,9 +106,8 @@ export const AuthGate: React.FC<Props> = ({
       setError("Password must be at least 8 characters");
       return;
     }
-
     if (!apiConnected) {
-      setError("Unable to reach Warden server. Please wait a moment and try again.");
+      setError("Server is waking up. Wait a few seconds and click Retry, then submit again.");
       return;
     }
 
@@ -138,201 +137,243 @@ export const AuthGate: React.FC<Props> = ({
 
   return (
     <main className="auth-shell">
-      <section className="auth-panel" aria-labelledby={`${idPrefix}-title`}>
-        <div className="auth-header">
-          <div className="auth-brand-badge" aria-hidden="true">
-            {mode === "signup" ? (
-              <ShieldCheck size={24} weight="duotone" />
-            ) : mode === "invite" ? (
-              <Key size={24} weight="duotone" />
-            ) : (
-              <LockKey size={24} weight="duotone" />
+      <div className="auth-landing-grid">
+        <aside className="auth-hero-card" aria-label="Warden overview">
+          <img
+            src="/warden-hero.webp"
+            alt="Sunlit industrial steel and interior design operations studio"
+            className="auth-hero-img"
+            loading="eager"
+          />
+          <div className="auth-hero-overlay">
+            <div className="auth-hero-brand">
+              <img src="/warden-logo.png" alt="Warden logo" className="auth-logo-img" />
+              <div>
+                <div className="auth-hero-wordmark">Warden</div>
+                <div className="auth-hero-tagline">Multi-site stock, attendance, and wages</div>
+              </div>
+            </div>
+            <div className="auth-hero-pills">
+              <span className="auth-hero-pill">
+                <Buildings size={14} weight="duotone" aria-hidden="true" /> Site geofencing
+              </span>
+              <span className="auth-hero-pill">
+                <Package size={14} weight="duotone" aria-hidden="true" /> Site stock ledger
+              </span>
+              <span className="auth-hero-pill">
+                <IdentificationCard size={14} weight="duotone" aria-hidden="true" /> Encrypted KYC
+              </span>
+            </div>
+          </div>
+        </aside>
+
+        <section className="auth-panel" aria-labelledby={`${idPrefix}-title`}>
+          <div className="auth-header">
+            <img src="/warden-logo.png" alt="Warden logo" className="auth-logo-img" />
+            <div>
+              <h1 id={`${idPrefix}-title`} className="auth-title">
+                {mode === "signup"
+                  ? "Set up your organization"
+                  : mode === "invite"
+                    ? "Join via invite link"
+                    : "Sign in to Warden"}
+              </h1>
+              <p className="auth-subtitle">
+                {mode === "signup"
+                  ? "First signup creates the Super Admin account for this deployment"
+                  : mode === "invite"
+                    ? "Use the signed invite link from your Super Admin"
+                    : "Invite-only organization workspace"}
+              </p>
+            </div>
+          </div>
+
+          {!apiConnected && (
+            <div className="auth-invite-banner row-between" role="status">
+              <span>Waking backend server...</span>
+              {onRetryConnection && (
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm glass-interactive"
+                  onClick={onRetryConnection}
+                >
+                  <ArrowClockwise size={13} aria-hidden="true" /> Retry
+                </button>
+              )}
+            </div>
+          )}
+
+          {(allowSuperAdminSignup || mode === "invite" || Boolean(inviteToken)) && (
+            <div style={{ marginBottom: 20 }}>
+              <LiquidSegmentedControl
+                layoutId="auth-mode-thumb"
+                ariaLabel="Authentication mode"
+                value={mode}
+                options={modeOptions}
+                onChange={(next) => {
+                  setMode(next);
+                  setError("");
+                }}
+              />
+            </div>
+          )}
+
+          {inviteInfo && mode === "invite" && (
+            <div className="auth-invite-banner" role="status">
+              Joining <strong>{inviteInfo.org_name}</strong> as <strong>{inviteInfo.role_name}</strong> ({inviteInfo.team_name})
+            </div>
+          )}
+
+          <form onSubmit={handleSubmit} className="stack-4">
+            {mode === "signup" && (
+              <div>
+                <label className="field-label" htmlFor={orgId}>
+                  Organization name
+                </label>
+                <input
+                  id={orgId}
+                  className="field-input"
+                  type="text"
+                  autoComplete="organization"
+                  enterKeyHint="next"
+                  value={orgName}
+                  onChange={(e) => setOrgName(e.target.value)}
+                  placeholder="Your company name"
+                  required
+                />
+              </div>
             )}
-          </div>
-          <div>
-            <h1 id={`${idPrefix}-title`} className="auth-title">
-              {mode === "signup"
-                ? "Set up your organization"
-                : mode === "invite"
-                  ? "Join via invite link"
-                  : "Sign in to Warden"}
-            </h1>
-            <p className="auth-subtitle">
-              {mode === "signup"
-                ? "First signup creates the Super Admin account for this deployment"
-                : mode === "invite"
-                  ? "Use the signed invite link from your Super Admin"
-                  : "Invite-only workspace · Connected to Neon PostgreSQL"}
-            </p>
-          </div>
-        </div>
 
-        {(allowSuperAdminSignup || mode === "invite" || Boolean(inviteToken)) && (
-          <div style={{ marginBottom: 20 }}>
-            <LiquidSegmentedControl
-              layoutId="auth-mode-thumb"
-              ariaLabel="Authentication mode"
-              value={mode}
-              options={modeOptions}
-              onChange={(next) => {
-                setMode(next);
-                setError("");
-              }}
-            />
-          </div>
-        )}
+            {mode !== "login" && (
+              <div>
+                <label className="field-label" htmlFor={nameId}>
+                  Full name
+                </label>
+                <input
+                  id={nameId}
+                  className="field-input"
+                  type="text"
+                  autoComplete="name"
+                  enterKeyHint="next"
+                  value={fullName}
+                  onChange={(e) => setFullName(e.target.value)}
+                  placeholder="Your full name"
+                  required
+                />
+              </div>
+            )}
 
-        {inviteInfo && mode === "invite" && (
-          <div className="auth-invite-banner" role="status">
-            Joining <strong>{inviteInfo.org_name}</strong> as <strong>{inviteInfo.role_name}</strong> ({inviteInfo.team_name})
-          </div>
-        )}
-
-        <form onSubmit={handleSubmit} className="stack-4">
-          {mode === "signup" && (
             <div>
-              <label className="field-label" htmlFor={orgId}>
-                Organization name
+              <label className="field-label" htmlFor={emailId}>
+                Work email
               </label>
               <input
-                id={orgId}
+                id={emailId}
                 className="field-input"
-                type="text"
-                autoComplete="organization"
-                enterKeyHint="next"
-                value={orgName}
-                onChange={(e) => setOrgName(e.target.value)}
-                placeholder="Your company name"
-                required
-              />
-            </div>
-          )}
-
-          {mode !== "login" && (
-            <div>
-              <label className="field-label" htmlFor={nameId}>
-                Full name
-              </label>
-              <input
-                id={nameId}
-                className="field-input"
-                type="text"
-                autoComplete="name"
-                enterKeyHint="next"
-                value={fullName}
-                onChange={(e) => setFullName(e.target.value)}
-                placeholder="Your full name"
-                required
-              />
-            </div>
-          )}
-
-          <div>
-            <label className="field-label" htmlFor={emailId}>
-              Work email
-            </label>
-            <input
-              id={emailId}
-              className="field-input"
-              type="email"
-              autoComplete="username"
-              spellCheck={false}
-              enterKeyHint="next"
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              placeholder="name@company.com"
-              required
-            />
-          </div>
-
-          {mode === "invite" && (
-            <div>
-              <label className="field-label" htmlFor={tokenId}>
-                Invite token
-              </label>
-              <input
-                id={tokenId}
-                className="field-input mono"
-                type="text"
-                autoComplete="off"
+                type="email"
+                autoComplete="username"
                 spellCheck={false}
                 enterKeyHint="next"
-                value={token}
-                onChange={(e) => setToken(e.target.value)}
-                placeholder="Paste token from invite URL"
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                placeholder="name@company.com"
                 required
               />
             </div>
-          )}
 
-          <div>
-            <label className="field-label" htmlFor={passwordId}>
-              Password
-            </label>
-            <div className="password-wrap">
-              <input
-                id={passwordId}
-                className="field-input"
-                type={showPassword ? "text" : "password"}
-                autoComplete={mode === "login" ? "current-password" : "new-password"}
-                enterKeyHint="done"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                minLength={8}
-                placeholder="At least 8 characters"
-                required
-              />
+            {mode === "invite" && (
+              <div>
+                <label className="field-label" htmlFor={tokenId}>
+                  Invite token
+                </label>
+                <input
+                  id={tokenId}
+                  className="field-input mono"
+                  type="text"
+                  autoComplete="off"
+                  spellCheck={false}
+                  enterKeyHint="next"
+                  value={token}
+                  onChange={(e) => setToken(e.target.value)}
+                  placeholder="Paste token from invite URL"
+                  required
+                />
+              </div>
+            )}
+
+            <div>
+              <label className="field-label" htmlFor={passwordId}>
+                Password
+              </label>
+              <div className="password-wrap">
+                <input
+                  id={passwordId}
+                  className="field-input"
+                  type={showPassword ? "text" : "password"}
+                  autoComplete={mode === "login" ? "current-password" : "new-password"}
+                  enterKeyHint="done"
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  minLength={8}
+                  placeholder="At least 8 characters"
+                  required
+                />
+                <button
+                  type="button"
+                  className="password-toggle"
+                  aria-pressed={showPassword}
+                  aria-label={showPassword ? "Hide password" : "Show password"}
+                  onClick={() => setShowPassword((prev) => !prev)}
+                >
+                  {showPassword ? (
+                    <EyeSlash size={16} weight="duotone" aria-hidden="true" />
+                  ) : (
+                    <Eye size={16} weight="duotone" aria-hidden="true" />
+                  )}
+                </button>
+              </div>
+            </div>
+
+            {error && (
+              <div className="auth-alert" role="alert">
+                {error}
+              </div>
+            )}
+
+            <button
+              type="submit"
+              className="btn btn-primary glass-interactive"
+              disabled={busy}
+              style={{ width: "100%", marginTop: 4 }}
+            >
+              {busy
+                ? "Working..."
+                : mode === "signup"
+                  ? "Create Super Admin account"
+                  : mode === "invite"
+                    ? "Complete invite signup"
+                    : "Sign in"}
+            </button>
+          </form>
+
+          {!allowSuperAdminSignup && mode === "login" && (
+            <div style={{ marginTop: 16, textAlign: "center", fontSize: 12.5 }} className="muted">
+              Have an invite link?{" "}
               <button
                 type="button"
-                className="password-toggle"
-                aria-pressed={showPassword}
-                aria-label={showPassword ? "Hide password" : "Show password"}
-                onClick={() => setShowPassword((prev) => !prev)}
+                className="btn btn-ghost btn-sm"
+                style={{ padding: "2px 6px", minBlockSize: "auto", fontSize: 12.5, textDecoration: "underline" }}
+                onClick={() => {
+                  setMode("invite");
+                  setError("");
+                }}
               >
-                {showPassword ? <EyeSlash size={16} weight="duotone" aria-hidden="true" /> : <Eye size={16} weight="duotone" aria-hidden="true" />}
+                Join with invite
               </button>
             </div>
-          </div>
-
-          {error && (
-            <div className="auth-alert" role="alert">
-              {error}
-            </div>
           )}
-
-          <button
-            type="submit"
-            className="btn btn-primary glass-interactive"
-            disabled={busy}
-            style={{ width: "100%", marginTop: 4 }}
-          >
-            {busy
-              ? "Working..."
-              : mode === "signup"
-                ? "Create Super Admin account"
-                : mode === "invite"
-                  ? "Complete invite signup"
-                  : "Sign in"}
-          </button>
-        </form>
-
-        {!allowSuperAdminSignup && mode === "login" && (
-          <div style={{ marginTop: 16, textAlign: "center", fontSize: 12.5 }} className="muted">
-            Have an invite token?{" "}
-            <button
-              type="button"
-              className="btn btn-ghost btn-sm"
-              style={{ padding: "2px 6px", minBlockSize: "auto", fontSize: 12.5, textDecoration: "underline" }}
-              onClick={() => {
-                setMode("invite");
-                setError("");
-              }}
-            >
-              Join with invite
-            </button>
-          </div>
-        )}
-      </section>
+        </section>
+      </div>
     </main>
   );
 };

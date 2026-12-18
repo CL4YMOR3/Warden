@@ -10,7 +10,6 @@ import {
   Moon,
   Package,
   Plus,
-  SignOut,
   SlidersHorizontal,
   SquaresFour,
   Sun,
@@ -24,18 +23,7 @@ import {
   AuditItem,
   computeBreakdown,
   EmployeeItem,
-  INITIAL_ADVANCES,
-  INITIAL_EMPLOYEES,
-  INITIAL_INVITES,
-  INITIAL_ITEMS,
-  INITIAL_LEAVES,
-  INITIAL_USERS,
-  INITIAL_LEDGER,
   INITIAL_ROLES,
-  INITIAL_RULES,
-  INITIAL_SHIFTS,
-  INITIAL_SITES,
-  INITIAL_STOCK,
   INITIAL_RUNS,
   InviteLink,
   ItemMaster,
@@ -60,6 +48,9 @@ import { UsersPage } from "./pages/UsersPage";
 import { OnboardingFlow } from "./components/OnboardingFlow";
 import { tokenStore, wardenApi } from "./api/client";
 import { AuthGate, LiveAuthUser } from "./components/AuthGate";
+import { WelcomeWizard } from "./components/WelcomeWizard";
+import { SetupChecklist } from "./components/SetupChecklist";
+import { GuidedTour } from "./components/GuidedTour";
 import { getOfflineQueueCount, registerAutoOfflineSync } from "./utils/offlineQueue";
 
 const PERSIST_KEY = "warden_workspace_state_v1";
@@ -90,28 +81,37 @@ function AppShell() {
   const [searchQuery, setSearchQuery] = useState("");
   const searchRef = useRef<HTMLInputElement>(null);
 
-  const [sites, setSites] = useState<WorkSite[]>(() => loadPersisted("sites", INITIAL_SITES));
+  const [sites, setSites] = useState<WorkSite[]>([]);
   const [selectedSiteId, setSelectedSiteId] = useState<string>("");
   const [roles, setRoles] = useState<RoleDef[]>(() => loadPersisted("roles", INITIAL_ROLES));
-  const [activeRoleId, setActiveRoleId] = useState<string>(INITIAL_ROLES[0]?.id || "");
-  const [employees, setEmployees] = useState<EmployeeItem[]>(() => loadPersisted("employees", INITIAL_EMPLOYEES));
-  const [shifts, setShifts] = useState<ShiftDef[]>(() => loadPersisted("shifts", INITIAL_SHIFTS));
-  const [items, setItems] = useState<ItemMaster[]>(() => loadPersisted("items", INITIAL_ITEMS));
-  const [stock, setStock] = useState<StockItem[]>(() => loadPersisted("stock", INITIAL_STOCK));
-  const [ledger, setLedger] = useState<LedgerEntry[]>(() => loadPersisted("ledger", INITIAL_LEDGER));
-  const [leaves, setLeaves] = useState<LeaveRequest[]>(() => loadPersisted("leaves", INITIAL_LEAVES));
-  const [advances, setAdvances] = useState<AdvanceClaim[]>(() => loadPersisted("advances", INITIAL_ADVANCES));
-  const [users, setUsers] = useState<UserAccount[]>(() => loadPersisted("users", INITIAL_USERS));
-  const [invites, setInvites] = useState<InviteLink[]>(() => loadPersisted("invites", INITIAL_INVITES));
+  const [activeRoleId, setActiveRoleId] = useState<string>(INITIAL_ROLES[0].id);
+  const [employees, setEmployees] = useState<EmployeeItem[]>([]);
+  const [shifts, setShifts] = useState<ShiftDef[]>([]);
+  const [items, setItems] = useState<ItemMaster[]>([]);
+  const [stock, setStock] = useState<StockItem[]>([]);
+  const [ledger, setLedger] = useState<LedgerEntry[]>([]);
+  const [leaves, setLeaves] = useState<LeaveRequest[]>([]);
+  const [advances, setAdvances] = useState<AdvanceClaim[]>([]);
+  const [users, setUsers] = useState<UserAccount[]>([]);
+  const [invites, setInvites] = useState<InviteLink[]>([]);
   const [apiConnected, setApiConnected] = useState<boolean>(false);
-  const [apiError, setApiError] = useState<boolean>(false);
   const [authChecked, setAuthChecked] = useState<boolean>(false);
   const [liveUser, setLiveUser] = useState<LiveAuthUser | null>(null);
   const [needsSuperAdmin, setNeedsSuperAdmin] = useState<boolean>(false);
+  const [showAuthScreen, setShowAuthScreen] = useState<boolean>(() => {
+    if (typeof window === "undefined") return false;
+    const path = window.location.pathname;
+    return path.startsWith("/signup") || path.startsWith("/login") || path.startsWith("/invite/");
+  });
+  const [showWelcomeWizard, setShowWelcomeWizard] = useState(false);
+  const [showTour, setShowTour] = useState(false);
+  const [checklistDismissed, setChecklistDismissed] = useState(() => {
+    try { return localStorage.getItem("warden_checklist_dismissed") === "1"; } catch { return false; }
+  });
   const [onboardingState, setOnboardingState] = useState<null | { mode: "first-signup" | "invite"; invite: InviteLink | null }>(null);
-  const [wageRules, setWageRules] = useState<WageRule[]>(INITIAL_RULES);
+  const [wageRules, setWageRules] = useState<WageRule[]>([]);
   const [runs, setRuns] = useState<PayrollRun[]>(INITIAL_RUNS);
-  const [selectedRunId, setSelectedRunId] = useState<string>(INITIAL_RUNS[0]?.id || "");
+  const [selectedRunId, setSelectedRunId] = useState<string>(INITIAL_RUNS[0].id);
   const [audit, setAudit] = useState<AuditItem[]>([]);
 
   const [offlineMode, setOfflineMode] = useState(false);
@@ -129,9 +129,245 @@ function AppShell() {
     }
   }, [sites, roles, employees, shifts, items, stock, ledger, leaves, advances, users, invites]);
 
-  // Check backend + Neon bootstrap status, authenticate if session exists, and register online auto-sync
+  // Hydrate workspace state from live Neon PostgreSQL APIs
+  const hydrateLiveWorkspace = async (user: LiveAuthUser) => {
+    const [sitesRes, empsRes, shiftsRes, itemsRes, balRes, ledRes, leavesRes, claimsRes, usersRes, invRes, rulesRes] =
+      await Promise.allSettled([
+        wardenApi.listSites(),
+        wardenApi.listEmployees(),
+        wardenApi.listShifts(),
+        wardenApi.listItems(),
+        wardenApi.listBalances(),
+        wardenApi.listLedger(),
+        wardenApi.listLeaves(),
+        wardenApi.listClaims(),
+        wardenApi.listUsers(),
+        wardenApi.listInvites(),
+        wardenApi.listWageRules(),
+      ]);
+
+    if (sitesRes.status === "fulfilled" && Array.isArray(sitesRes.value)) {
+      const mappedSites: WorkSite[] = sitesRes.value.map((st: any) => ({
+        id: String(st.id),
+        name: st.name,
+        lat: Number(st.latitude ?? 22.5726),
+        lng: Number(st.longitude ?? 88.3639),
+        radiusM: Number(st.geofence_radius_m ?? 200),
+        active: st.is_active !== false,
+      }));
+      setSites(mappedSites);
+      if (mappedSites[0]) setSelectedSiteId(mappedSites[0].id);
+    } else {
+      setSites([]);
+    }
+
+    if (empsRes.status === "fulfilled" && Array.isArray(empsRes.value)) {
+      setEmployees(
+        empsRes.value.map((e: any) => ({
+          id: String(e.id),
+          name: e.full_name,
+          phone: e.phone || "",
+          joinedAt: e.joined_at || "Today",
+          photoDataUrl: e.photo_url || "",
+          aadhaarNo: e.aadhaar_masked || "",
+          panNo: e.pan_masked || "",
+          voterIdNo: e.voter_id_masked || "",
+          dept: e.designation || "Operations",
+          siteId: e.site_id ? String(e.site_id) : "",
+          shift: "Day Shift",
+          payType: "DAILY",
+          rate: 800,
+          otHours: 0,
+          allowances: 0,
+          deductions: 0,
+          faceEnrolled: false,
+          statusToday: "ABSENT",
+          punchTime: null,
+          gps: null,
+          distM: null,
+          isLeft: !e.is_active,
+          leftAt: e.left_at || null,
+        }))
+      );
+    } else {
+      setEmployees([]);
+    }
+
+    if (shiftsRes.status === "fulfilled" && Array.isArray(shiftsRes.value)) {
+      setShifts(
+        shiftsRes.value.map((sh: any) => ({
+          id: String(sh.id),
+          name: sh.name,
+          startTime: String(sh.start_time || "06:00").slice(0, 5),
+          endTime: String(sh.end_time || "14:00").slice(0, 5),
+          graceMin: Number(sh.grace_minutes ?? 15),
+          allowance: Number(sh.daily_allowance ?? 0),
+          active: sh.is_active !== false,
+        }))
+      );
+    } else {
+      setShifts([]);
+    }
+
+    if (itemsRes.status === "fulfilled" && Array.isArray(itemsRes.value)) {
+      setItems(
+        itemsRes.value.map((it: any) => ({
+          sku: it.sku,
+          name: it.name,
+          group: (it.category || "Consumables") as ItemMaster["group"],
+          baseUnit: it.unit || "pcs",
+          packUnit: it.pack_unit || "box",
+          packFactor: Number(it.pack_factor ?? 1),
+          defaultReorder: Number(it.reorder_level ?? 20),
+          unitCost: Number(it.unit_cost ?? 0),
+          barcode: it.barcode || "",
+          active: it.is_active !== false,
+        }))
+      );
+    } else {
+      setItems([]);
+    }
+
+    if (balRes.status === "fulfilled" && Array.isArray(balRes.value)) {
+      setStock(
+        balRes.value.map((b: any) => ({
+          sku: b.sku || String(b.item_id),
+          name: b.item_name || b.sku || "Item",
+          siteId: String(b.warehouse_id),
+          onHand: Number(b.qty_on_hand ?? 0),
+          reorderAt: Number(b.reorder_level ?? 20),
+          unit: b.unit || "pcs",
+          binLocation: "Main",
+          batchNo: "—",
+          expiryDate: null,
+          unitCost: Number(b.unit_cost ?? 0),
+        }))
+      );
+    } else {
+      setStock([]);
+    }
+
+    if (ledRes.status === "fulfilled" && Array.isArray(ledRes.value)) {
+      setLedger(
+        ledRes.value.map((l: any) => ({
+          id: String(l.id),
+          time: l.created_at ? new Date(l.created_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "Recent",
+          type: l.move_type === "OUT" ? "OUT" : l.move_type === "TRANSFER" ? "TRANSFER" : "IN",
+          purpose: (l.purpose || "SITE_USE") as LedgerEntry["purpose"],
+          sku: l.sku || String(l.item_id),
+          siteId: String(l.warehouse_id),
+          delta: Number(l.qty_delta ?? 0),
+          balance: Number(l.balance_after ?? 0),
+          note: l.notes || "",
+        }))
+      );
+    } else {
+      setLedger([]);
+    }
+
+    if (leavesRes.status === "fulfilled" && Array.isArray(leavesRes.value)) {
+      setLeaves(
+        leavesRes.value.map((lv: any) => ({
+          id: String(lv.id),
+          empId: String(lv.employee_id),
+          siteId: lv.site_id ? String(lv.site_id) : "",
+          leaveType: lv.leave_type || "CASUAL",
+          days: Number(lv.days ?? 1),
+          fromDate: lv.start_date || "",
+          toDate: lv.end_date || "",
+          reason: lv.reason || "",
+          status: lv.status || "PENDING",
+        }))
+      );
+    } else {
+      setLeaves([]);
+    }
+
+    if (claimsRes.status === "fulfilled" && Array.isArray(claimsRes.value)) {
+      setAdvances(
+        claimsRes.value.map((cl: any) => ({
+          id: String(cl.id),
+          empId: String(cl.employee_id),
+          siteId: cl.site_id ? String(cl.site_id) : "",
+          kind: cl.kind || "EXPENSE",
+          amount: Number(cl.amount ?? 0),
+          note: cl.note || "",
+          status: cl.status === "SETTLED" ? "SETTLED" : "APPROVED",
+          date: cl.created_at ? String(cl.created_at).slice(0, 10) : "Today",
+        }))
+      );
+    } else {
+      setAdvances([]);
+    }
+
+    if (usersRes.status === "fulfilled" && Array.isArray(usersRes.value) && usersRes.value.length > 0) {
+      setUsers(
+        usersRes.value.map((u: any) => ({
+          id: String(u.id),
+          name: u.full_name,
+          email: u.email,
+          roleId: u.is_superuser ? "role-super-admin" : "role-site-sup",
+          team: u.team_name || "Operations",
+          managerId: u.manager_id ? String(u.manager_id) : null,
+          assignedSites: [],
+          status: u.is_active ? "ACTIVE" : "SUSPENDED",
+          isSuperAdmin: Boolean(u.is_superuser),
+        }))
+      );
+    } else {
+      setUsers([
+        {
+          id: user.id,
+          name: user.full_name,
+          email: user.email,
+          roleId: user.is_superuser ? "role-super-admin" : "role-site-sup",
+          team: user.team_name || "Executive",
+          managerId: null,
+          assignedSites: [],
+          status: "ACTIVE",
+          isSuperAdmin: user.is_superuser,
+        },
+      ]);
+    }
+
+    if (invRes.status === "fulfilled" && Array.isArray(invRes.value)) {
+      const origin = typeof window !== "undefined" ? window.location.origin : "https://warden007.vercel.app";
+      setInvites(
+        invRes.value.map((iv: any) => ({
+          id: String(iv.id),
+          token: iv.token,
+          url: iv.invite_url || `${origin}/invite/${iv.token}`,
+          email: iv.email,
+          roleId: "role-site-sup",
+          team: iv.team_name || "Operations",
+          managerId: iv.manager_id ? String(iv.manager_id) : null,
+          assignedSites: [],
+          status: iv.status || "PENDING",
+          expiresAt: iv.expires_at ? String(iv.expires_at).slice(0, 10) : "7 days",
+        }))
+      );
+    } else {
+      setInvites([]);
+    }
+
+    if (rulesRes.status === "fulfilled" && Array.isArray(rulesRes.value)) {
+      setWageRules(
+        rulesRes.value.map((wr: any) => ({
+          id: String(wr.id),
+          name: wr.name,
+          ruleType: wr.rule_type || "BONUS",
+          calcMode: wr.calc_mode || "FIXED",
+          value: Number(wr.value ?? 0),
+          active: wr.is_active !== false,
+        }))
+      );
+    } else {
+      setWageRules([]);
+    }
+  };
+
+  // Check Neon/FastAPI bootstrap status, authenticate if session exists, and register online auto-sync
   const verifyBackendAndAuth = async () => {
-    setApiError(false);
     setAuthChecked(false);
     try {
       const boot = await wardenApi.bootstrapStatus();
@@ -144,13 +380,14 @@ function AppShell() {
         try {
           const me = await wardenApi.me();
           setLiveUser(me);
+          if (me.org_name) setBranding((prev) => ({ ...prev, org_name: me.org_name }));
+          hydrateLiveWorkspace(me).catch(() => undefined);
         } catch {
           setLiveUser(null);
         }
       }
     } catch {
       setApiConnected(false);
-      setApiError(true);
       setLiveUser(null);
     } finally {
       setAuthChecked(true);
@@ -158,7 +395,8 @@ function AppShell() {
   };
 
   useEffect(() => {
-    verifyBackendAndAuth();
+    void verifyBackendAndAuth();
+
     const unsubscribe = registerAutoOfflineSync((res) => {
       setOfflineQueueCount(res.remaining);
       if (res.accepted > 0) {
@@ -214,8 +452,8 @@ function AppShell() {
   const [stockForm, setStockForm] = useState({
     sku: "",
     purpose: "SITE_USE" as "SITE_USE" | "RECEIPT" | "RETURN",
-    qty: "1",
-    note: "",
+    qty: "10",
+    note: "Issued for site work",
   });
   const [editingItemSku, setEditingItemSku] = useState<string | null>(null);
   const [itemForm, setItemForm] = useState({
@@ -240,22 +478,22 @@ function AppShell() {
     siteId: "",
     leaveType: "CASUAL" as LeaveRequest["leaveType"],
     days: "1",
-    fromDate: "",
-    toDate: "",
-    reason: "",
+    fromDate: "16 Dec 2026",
+    toDate: "16 Dec 2026",
+    reason: "Personal work",
   });
   const [claimForm, setClaimForm] = useState({
     empId: "",
     siteId: "",
     kind: "EXPENSE" as AdvanceClaim["kind"],
-    amount: "",
-    note: "",
+    amount: "350",
+    note: "Site transport",
   });
   const [transferForm, setTransferForm] = useState({
     sku: "",
     toSiteId: "",
-    qty: "1",
-    note: "",
+    qty: "10",
+    note: "Inter-site rebalance",
   });
   const [roleForm, setRoleForm] = useState({ name: "", scopeMode: "ASSIGNED" as "ALL" | "ASSIGNED" });
   const [inviteForm, setInviteForm] = useState({
@@ -283,16 +521,16 @@ function AppShell() {
 
   const visibleSiteIds = useMemo(() => new Set(visibleSites.map((s) => s.id)), [visibleSites]);
   const visibleEmployees = useMemo(
-    () => employees.filter((e) => visibleSiteIds.has(e.siteId)),
-    [employees, visibleSiteIds]
+    () => (activeRole.scopeMode === "ALL" ? employees : employees.filter((e) => !e.siteId || visibleSiteIds.has(e.siteId))),
+    [employees, activeRole.scopeMode, visibleSiteIds]
   );
   const visibleStock = useMemo(
-    () => stock.filter((s) => visibleSiteIds.has(s.siteId)),
-    [stock, visibleSiteIds]
+    () => (activeRole.scopeMode === "ALL" ? stock : stock.filter((s) => visibleSiteIds.has(s.siteId))),
+    [stock, activeRole.scopeMode, visibleSiteIds]
   );
   const visibleLedger = useMemo(
-    () => ledger.filter((l) => visibleSiteIds.has(l.siteId)),
-    [ledger, visibleSiteIds]
+    () => (activeRole.scopeMode === "ALL" ? ledger : ledger.filter((l) => visibleSiteIds.has(l.siteId))),
+    [ledger, activeRole.scopeMode, visibleSiteIds]
   );
 
   useEffect(() => {
@@ -332,10 +570,22 @@ function AppShell() {
     }
   }, [navItems, page]);
 
+  const closeModal = () => {
+    const dlg = dialogRef.current;
+    if (dlg && dlg.open) dlg.close();
+    setActiveModal(null);
+  };
+
   useEffect(() => {
     const dlg = dialogRef.current;
     if (!dlg) return;
-    if (activeModal && !dlg.open) dlg.showModal();
+    if (activeModal && !dlg.open) {
+      try {
+        dlg.showModal();
+      } catch {
+        dlg.setAttribute("open", "true");
+      }
+    }
     if (!activeModal && dlg.open) dlg.close();
   }, [activeModal]);
 
@@ -408,23 +658,31 @@ function AppShell() {
     logAudit(`Marked ${empId} ${status} (${method})`);
   };
 
-  const handleSaveSite = (e: React.FormEvent) => {
+  const handleSaveSite = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!siteForm.name.trim()) return;
-    const id = `WH-${siteForm.name.replace(/[^A-Za-z]/g, "").slice(0, 3).toUpperCase() || "NEW"}`;
-    const newSite: WorkSite = {
-      id,
-      name: siteForm.name.trim(),
-      lat: Number(siteForm.lat) || 22.5726,
-      lng: Number(siteForm.lng) || 88.3639,
-      radiusM: Number(siteForm.radiusM) || 200,
-      active: true,
-    };
+    const siteName = siteForm.name.trim();
+    const lat = Number(siteForm.lat) || 22.5726;
+    const lng = Number(siteForm.lng) || 88.3639;
+    const radiusM = Number(siteForm.radiusM) || 200;
+    const code = `WH-${siteName.replace(/[^A-Za-z]/g, "").slice(0, 3).toUpperCase() || "NEW"}-${Math.floor(10 + Math.random() * 89)}`;
+    let id = code;
+    if (apiConnected) {
+      try {
+        const res = await wardenApi.createSite({ name: siteName, code, latitude: lat, longitude: lng, geofence_radius_m: radiusM });
+        id = String(res.id);
+        await wardenApi.createWarehouse({ code, name: siteName }).catch(() => undefined);
+      } catch (err) {
+        pushToast(err instanceof Error ? err.message : "Failed to save site to Neon");
+        return;
+      }
+    }
+    const newSite: WorkSite = { id, name: siteName, lat, lng, radiusM, active: true };
     setSites((prev) => [...prev, newSite]);
     setSelectedSiteId(id);
-    setActiveModal(null);
+    closeModal();
     setSiteForm({ name: "", lat: "22.5726", lng: "88.3639", radiusM: "200" });
-    pushToast(`Created site ${newSite.name} (${id})`);
+    pushToast(`Created site ${newSite.name}`);
     logAudit(`Created work site ${newSite.name}`);
   };
 
@@ -613,30 +871,54 @@ function AppShell() {
   const handleSaveStockMove = (e: React.FormEvent) => {
     e.preventDefault();
     const qty = Math.max(1, Number(stockForm.qty) || 0);
-    const item = stock.find((s) => s.sku === stockForm.sku);
-    if (!item) return;
+    const found = stock.find((s) => s.sku === stockForm.sku);
+    let createdNewStock = false;
+    let resolvedItem: StockItem;
+    if (found) {
+      resolvedItem = found;
+    } else {
+      const master = items.find((it) => it.sku === stockForm.sku);
+      if (!master) return;
+      resolvedItem = {
+        sku: master.sku,
+        name: master.name,
+        siteId: selectedSiteId || visibleSites[0]?.id || "UNASSIGNED",
+        onHand: 0,
+        reorderAt: master.defaultReorder,
+        unit: master.baseUnit,
+        binLocation: "Main",
+        batchNo: "—",
+        expiryDate: "—",
+        unitCost: master.unitCost,
+      };
+      createdNewStock = true;
+    }
     const isOut = stockForm.purpose === "SITE_USE";
     const delta = isOut ? -qty : qty;
-    const nextBal = Math.max(0, item.onHand + delta);
+    const nextBal = Math.max(0, resolvedItem.onHand + delta);
     const entryType: LedgerEntry["type"] = isOut ? "OUT" : "IN";
-    setStock((prev) => prev.map((s) => (s.sku === item.sku && s.siteId === item.siteId ? { ...s, onHand: nextBal } : s)));
+    setStock((prev) =>
+      createdNewStock
+        ? [...prev, { ...resolvedItem, onHand: nextBal }]
+        : prev.map((s) => (s.sku === resolvedItem.sku && s.siteId === resolvedItem.siteId ? { ...s, onHand: nextBal } : s))
+    );
     setLedger((prev) => [
       {
         id: `LDG-${9085 + prev.length}`,
         time: "Just now",
         type: entryType,
         purpose: stockForm.purpose,
-        sku: item.sku,
-        siteId: item.siteId,
+        sku: resolvedItem.sku,
+        siteId: resolvedItem.siteId,
         delta,
         balance: nextBal,
         note: stockForm.note || "Site stock move",
       },
       ...prev,
     ]);
-    setActiveModal(null);
-    pushToast(`Posted ${stockForm.purpose.replace("_", " ")} ${qty} × ${item.sku}`);
-    logAudit(`${stockForm.purpose} ${qty} × ${item.sku}`);
+    closeModal();
+    pushToast(`Posted ${stockForm.purpose.replace("_", " ")} ${qty} × ${resolvedItem.sku}`);
+    logAudit(`${stockForm.purpose} ${qty} × ${resolvedItem.sku}`);
   };
 
   const handleOpenItemModal = (sku: string | null) => {
@@ -835,25 +1117,44 @@ function AppShell() {
     logAudit(`Transferred ${qty} × ${src.sku} → ${transferForm.toSiteId}`);
   };
 
-  const handleCreateInvite = (e: React.FormEvent) => {
+  const handleCreateInvite = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!inviteForm.email.trim()) return;
-    const token = `wd-${Math.random().toString(36).slice(2, 10)}`;
+    const origin = typeof window !== "undefined" ? window.location.origin : "https://warden007.vercel.app";
+    let token = `wd-${Math.random().toString(36).slice(2, 10)}`;
+    let invId = `INV-${203 + invites.length}`;
+    let inviteUrl = `${origin}/invite/${token}`;
     const targetRole = roles.find((r) => r.id === inviteForm.roleId);
+    if (apiConnected) {
+      try {
+        const res = await wardenApi.createInvite({
+          email: inviteForm.email.trim(),
+          role_name: targetRole?.name === "Super Admin" ? "SuperAdmin" : targetRole?.name === "Storekeeper" ? "Storekeeper" : "SiteSupervisor",
+          team_name: inviteForm.team.trim() || "Operations",
+          expires_in_days: 7,
+        });
+        invId = String(res.id);
+        token = res.token || token;
+        inviteUrl = `${origin}/invite/${token}`;
+      } catch (err) {
+        pushToast(err instanceof Error ? err.message : "Failed to create invite in Neon");
+        return;
+      }
+    }
     const created: InviteLink = {
-      id: `INV-${203 + invites.length}`,
+      id: invId,
       token,
-      url: `https://warden.app/invite/${token}`,
+      url: inviteUrl,
       email: inviteForm.email.trim(),
       roleId: inviteForm.roleId,
       team: inviteForm.team.trim() || "Operations",
       managerId: inviteForm.managerId || null,
       assignedSites: targetRole?.scopeMode === "ALL" ? [] : [inviteForm.siteId],
       status: "PENDING",
-      expiresAt: "23 Dec 2026",
+      expiresAt: "7 days",
     };
     setInvites((prev) => [created, ...prev]);
-    setActiveModal(null);
+    closeModal();
     setInviteForm((p) => ({ ...p, email: "" }));
     pushToast(`Created invite link for ${created.email}`);
     logAudit(`Sent invite link to ${created.email}`);
@@ -983,10 +1284,8 @@ function AppShell() {
   if (!authChecked) {
     return (
       <main className="auth-shell">
-        <section className="auth-panel" aria-busy="true" aria-live="polite" style={{ textAlign: "center" }}>
-          <div className="auth-brand-badge" style={{ margin: "0 auto 12px" }} aria-hidden="true">
-            <span className="mono" style={{ fontWeight: 600, fontSize: 14 }}>WD</span>
-          </div>
+        <section className="auth-panel" aria-busy="true" aria-live="polite" style={{ maxWidth: 420, textAlign: "center" }}>
+          <img src="/warden-logo.png" alt="Warden logo" className="auth-logo-img" style={{ margin: "0 auto 12px" }} />
           <h1 className="auth-title">Warden</h1>
           <p className="auth-subtitle">Connecting to workspace...</p>
         </section>
@@ -994,41 +1293,27 @@ function AppShell() {
     );
   }
 
-  if (apiError) {
-    return (
-      <main className="auth-shell">
-        <section className="auth-panel" style={{ textAlign: "center" }}>
-          <div className="auth-brand-badge" style={{ margin: "0 auto 12px" }} aria-hidden="true">
-            <span className="mono" style={{ fontWeight: 600, fontSize: 14 }}>WD</span>
-          </div>
-          <h1 className="auth-title">Warden</h1>
-          <p className="auth-subtitle" style={{ marginBottom: 18 }}>
-            Unable to connect to the Warden API. If the backend is waking up, retry in a moment.
-          </p>
-          <button
-            type="button"
-            className="btn btn-primary glass-interactive"
-            style={{ width: "100%", justifyContent: "center" }}
-            onClick={() => void verifyBackendAndAuth()}
-          >
-            Retry connection
-          </button>
-        </section>
-      </main>
-    );
-  }
-
-  if (!liveUser) {
+  if (!liveUser || showAuthScreen) {
     return (
       <AuthGate
         apiConnected={apiConnected}
         needsSuperAdmin={needsSuperAdmin}
         initialMode={initialAuthMode}
         inviteToken={urlInviteToken}
+        onRetryConnection={() => void verifyBackendAndAuth()}
         onAuthenticated={(u) => {
           setLiveUser(u);
           setNeedsSuperAdmin(false);
-          if (u.org_name) setBranding({ ...branding, org_name: u.org_name });
+          setShowAuthScreen(false);
+          if (u.org_name) setBranding((prev) => ({ ...prev, org_name: u.org_name }));
+          if (apiConnected) hydrateLiveWorkspace(u).catch(() => undefined);
+          try {
+            if (!localStorage.getItem(`warden_fre_done_${u.id}`)) {
+              setShowWelcomeWizard(true);
+            }
+          } catch {
+            setShowWelcomeWizard(true);
+          }
           pushToast(`Signed in as ${u.full_name}`);
         }}
       />
@@ -1052,11 +1337,7 @@ function AppShell() {
           <div className="brand-header">
             <div className="brand-id">
               <div className="brand-mark">
-                {branding.logo_data_url ? (
-                  <img src={branding.logo_data_url} alt={branding.org_name} />
-                ) : (
-                  initials || "WD"
-                )}
+                <img src={branding.logo_data_url || "/warden-logo.png"} alt={branding.org_name || "Warden"} />
               </div>
               <div style={{ minWidth: 0 }}>
                 <div className="brand-title truncate">{branding.app_title}</div>
@@ -1219,7 +1500,7 @@ function AppShell() {
               }}
               title="Sign out"
             >
-              <SignOut size={15} weight="duotone" aria-hidden="true" /> Sign out
+              Sign out
             </button>
           <button
               type="button"
@@ -1235,6 +1516,58 @@ function AppShell() {
         </header>
 
         <main id="main-content" tabIndex={-1} className="page-root">
+          {page === "hub" && searchQuery.trim() && (
+            <section className="surface-panel search-results-banner stack-3" aria-label="Search results">
+              <div className="row-between">
+                <h2 className="section-title">Search results for "{searchQuery.trim()}"</h2>
+                <button type="button" className="btn btn-ghost btn-sm" onClick={() => setSearchQuery("")}>Clear</button>
+              </div>
+              {(() => {
+                const q = searchQuery.trim().toLowerCase();
+                const mSites = visibleSites.filter((x) => x.name.toLowerCase().includes(q));
+                const mEmps = visibleEmployees.filter((x) => x.name.toLowerCase().includes(q) || x.dept.toLowerCase().includes(q));
+                const mItems = items.filter((x) => x.name.toLowerCase().includes(q) || x.sku.toLowerCase().includes(q));
+                if (mSites.length + mEmps.length + mItems.length === 0) {
+                  return <p className="muted">No matching sites, staff, or SKUs found.</p>;
+                }
+                return (
+                  <div className="row-gap-2">
+                    {mSites.map((st) => (
+                      <button key={st.id} type="button" className="btn btn-secondary btn-sm" onClick={() => { setSelectedSiteId(st.id); setPage("sites"); }}>
+                        Site: {st.name}
+                      </button>
+                    ))}
+                    {mEmps.map((em) => (
+                      <button key={em.id} type="button" className="btn btn-secondary btn-sm" onClick={() => setPage("employees")}>
+                        Staff: {em.name}
+                      </button>
+                    ))}
+                    {mItems.map((it) => (
+                      <button key={it.sku} type="button" className="btn btn-secondary btn-sm" onClick={() => setPage("inventory")}>
+                        SKU: {it.sku} ({it.name})
+                      </button>
+                    ))}
+                  </div>
+                );
+              })()}
+            </section>
+          )}
+          {page === "hub" && !checklistDismissed && (sites.length === 0 || employees.length === 0 || items.length === 0 || invites.length === 0) && (
+            <SetupChecklist
+              steps={[
+                { id: "org", label: "Set up organization", done: true, onClick: () => setPage("studio") },
+                { id: "site", label: "Create first site", done: sites.length > 0, onClick: () => setActiveModal("site") },
+                { id: "emp", label: "Add first employee", done: employees.length > 0, onClick: () => handleOpenEmployeeModal(null, selectedSiteId) },
+                { id: "sku", label: "Add first SKU", done: items.length > 0, onClick: () => handleOpenItemModal(null) },
+                { id: "inv", label: "Invite a teammate", done: invites.length > 0, onClick: () => setActiveModal("invite") },
+              ]}
+              onStartTour={() => setShowTour(true)}
+              onDismiss={() => {
+                setChecklistDismissed(true);
+                try { localStorage.setItem("warden_checklist_dismissed", "1"); } catch {}
+              }}
+            />
+          )}
           {page === "hub" && (
             <HubPage
               sites={visibleSites}
@@ -1299,6 +1632,7 @@ function AppShell() {
                 setLeaves((prev) => prev.map((l) => (l.id === leaveId ? { ...l, status } : l)));
                 pushToast(`Leave ${leaveId} ${status.toLowerCase()}`);
               }}
+              onCreateSite={hasPerm("sites:create") ? () => setActiveModal("site") : undefined}
               onOpenClaimModal={(siteId) => {
                 const firstEmp = visibleEmployees.find((e) => e.siteId === siteId) || visibleEmployees[0];
                 setClaimForm((p) => ({ ...p, siteId, empId: firstEmp?.id || p.empId }));
@@ -1492,9 +1826,16 @@ function AppShell() {
             <h2 className="section-title">
               {activeModal === "site" && "Create work site"}
               {activeModal === "employee" && (editingEmpId ? "Edit employee" : "Add employee")}
+              {activeModal === "shift" && (editingShiftId ? "Edit shift" : "New work shift")}
               {activeModal === "rule" && "New custom wage rule"}
               {activeModal === "stock" && "Post stock movement"}
+              {activeModal === "item" && (editingItemSku ? "Edit SKU" : "New SKU in item master")}
+              {activeModal === "reconcile" && "Reconcile site stock"}
+              {activeModal === "leave" && "Submit leave request"}
+              {activeModal === "claim" && "Submit advance or expense claim"}
               {activeModal === "transfer" && "Inter-site stock transfer"}
+              {activeModal === "invite" && "Send invite link"}
+              {activeModal === "editUser" && "Edit user role and team"}
               {activeModal === "role" && "Create custom role"}
               {activeModal === "lock" && "Lock payroll run"}
               {activeModal === "csv" && "Import biometric CSV"}
@@ -1503,7 +1844,7 @@ function AppShell() {
               type="button"
               className="btn btn-ghost btn-sm"
               aria-label="Close modal"
-              onClick={() => setActiveModal(null)}
+              onClick={closeModal}
             >
               <X size={16} />
             </button>
@@ -1549,7 +1890,7 @@ function AppShell() {
                 </div>
               </div>
               <div className="dialog-footer">
-                <button type="button" className="btn btn-secondary glass-interactive" onClick={() => setActiveModal(null)}>
+                <button type="button" className="btn btn-secondary glass-interactive" onClick={closeModal}>
                   Cancel
                 </button>
                 <button type="submit" className="btn btn-primary glass-interactive">
@@ -1688,7 +2029,7 @@ function AppShell() {
                 </div>
               </div>
               <div className="dialog-footer">
-                <button type="button" className="btn btn-secondary glass-interactive" onClick={() => setActiveModal(null)}>
+                <button type="button" className="btn btn-secondary glass-interactive" onClick={closeModal}>
                   Cancel
                 </button>
                 <button type="submit" className="btn btn-primary glass-interactive">
@@ -1726,7 +2067,7 @@ function AppShell() {
                 </div>
               </div>
               <div className="dialog-footer">
-                <button type="button" className="btn btn-secondary glass-interactive" onClick={() => setActiveModal(null)}>Cancel</button>
+                <button type="button" className="btn btn-secondary glass-interactive" onClick={closeModal}>Cancel</button>
                 <button type="submit" className="btn btn-primary glass-interactive">{editingShiftId ? "Save shift" : "Create shift"}</button>
               </div>
             </form>
@@ -1786,7 +2127,7 @@ function AppShell() {
                 </div>
               </div>
               <div className="dialog-footer">
-                <button type="button" className="btn btn-secondary glass-interactive" onClick={() => setActiveModal(null)}>
+                <button type="button" className="btn btn-secondary glass-interactive" onClick={closeModal}>
                   Cancel
                 </button>
                 <button type="submit" className="btn btn-primary glass-interactive">
@@ -1805,11 +2146,17 @@ function AppShell() {
                   value={stockForm.sku}
                   onChange={(e) => setStockForm((p) => ({ ...p, sku: e.target.value }))}
                 >
-                  {visibleStock.map((s) => (
-                    <option key={s.sku} value={s.sku}>
-                      {s.sku} — {s.name} ({s.onHand} {s.unit})
-                    </option>
-                  ))}
+                  <option value="">Select SKU from item master</option>
+                  {items
+                    .filter((it) => it.active)
+                    .map((it) => {
+                      const bal = visibleStock.find((st) => st.sku === it.sku);
+                      return (
+                        <option key={it.sku} value={it.sku}>
+                          {it.sku} — {it.name} ({bal ? bal.onHand : 0} {it.baseUnit})
+                        </option>
+                      );
+                    })}
                 </select>
               </div>
               <div className="grid-2">
@@ -1847,7 +2194,7 @@ function AppShell() {
                 />
               </div>
               <div className="dialog-footer">
-                <button type="button" className="btn btn-secondary glass-interactive" onClick={() => setActiveModal(null)}>
+                <button type="button" className="btn btn-secondary glass-interactive" onClick={closeModal}>
                   Cancel
                 </button>
                 <button type="submit" className="btn btn-primary glass-interactive">
@@ -1908,7 +2255,7 @@ function AppShell() {
                 </div>
               </div>
               <div className="dialog-footer">
-                <button type="button" className="btn btn-secondary glass-interactive" onClick={() => setActiveModal(null)}>Cancel</button>
+                <button type="button" className="btn btn-secondary glass-interactive" onClick={closeModal}>Cancel</button>
                 <button type="submit" className="btn btn-primary glass-interactive">{editingItemSku ? "Save SKU" : "Create SKU"}</button>
               </div>
             </form>
@@ -1945,7 +2292,7 @@ function AppShell() {
                 </div>
               </div>
               <div className="dialog-footer">
-                <button type="button" className="btn btn-secondary glass-interactive" onClick={() => setActiveModal(null)}>Cancel</button>
+                <button type="button" className="btn btn-secondary glass-interactive" onClick={closeModal}>Cancel</button>
                 <button type="submit" className="btn btn-primary glass-interactive">Post reconciliation</button>
               </div>
             </form>
@@ -1991,7 +2338,7 @@ function AppShell() {
                 <input className="field-input" value={leaveForm.reason} onChange={(e) => setLeaveForm((p) => ({ ...p, reason: e.target.value }))} />
               </div>
               <div className="dialog-footer">
-                <button type="button" className="btn btn-secondary glass-interactive" onClick={() => setActiveModal(null)}>Cancel</button>
+                <button type="button" className="btn btn-secondary glass-interactive" onClick={closeModal}>Cancel</button>
                 <button type="submit" className="btn btn-primary glass-interactive">Save leave</button>
               </div>
             </form>
@@ -2027,7 +2374,7 @@ function AppShell() {
                 </div>
               </div>
               <div className="dialog-footer">
-                <button type="button" className="btn btn-secondary glass-interactive" onClick={() => setActiveModal(null)}>Cancel</button>
+                <button type="button" className="btn btn-secondary glass-interactive" onClick={closeModal}>Cancel</button>
                 <button type="submit" className="btn btn-primary glass-interactive">Save entry</button>
               </div>
             </form>
@@ -2076,7 +2423,7 @@ function AppShell() {
                 </div>
               </div>
               <div className="dialog-footer">
-                <button type="button" className="btn btn-secondary glass-interactive" onClick={() => setActiveModal(null)}>
+                <button type="button" className="btn btn-secondary glass-interactive" onClick={closeModal}>
                   Cancel
                 </button>
                 <button type="submit" className="btn btn-primary glass-interactive">
@@ -2126,7 +2473,7 @@ function AppShell() {
                 </div>
               </div>
               <div className="dialog-footer">
-                <button type="button" className="btn btn-secondary glass-interactive" onClick={() => setActiveModal(null)}>Cancel</button>
+                <button type="button" className="btn btn-secondary glass-interactive" onClick={closeModal}>Cancel</button>
                 <button type="submit" className="btn btn-primary glass-interactive">Generate invite link</button>
               </div>
             </form>
@@ -2158,7 +2505,7 @@ function AppShell() {
                 </select>
               </div>
               <div className="dialog-footer">
-                <button type="button" className="btn btn-secondary glass-interactive" onClick={() => setActiveModal(null)}>Cancel</button>
+                <button type="button" className="btn btn-secondary glass-interactive" onClick={closeModal}>Cancel</button>
                 <button type="submit" className="btn btn-primary glass-interactive">Save changes</button>
               </div>
             </form>
@@ -2190,7 +2537,7 @@ function AppShell() {
                 </select>
               </div>
               <div className="dialog-footer">
-                <button type="button" className="btn btn-secondary glass-interactive" onClick={() => setActiveModal(null)}>
+                <button type="button" className="btn btn-secondary glass-interactive" onClick={closeModal}>
                   Cancel
                 </button>
                 <button type="submit" className="btn btn-primary glass-interactive">
@@ -2207,7 +2554,7 @@ function AppShell() {
                 for payout. Are you sure?
               </p>
               <div className="dialog-footer">
-                <button type="button" className="btn btn-secondary glass-interactive" onClick={() => setActiveModal(null)}>
+                <button type="button" className="btn btn-secondary glass-interactive" onClick={closeModal}>
                   Cancel
                 </button>
                 <button type="button" className="btn btn-primary glass-interactive" onClick={handleLockRun}>
@@ -2229,7 +2576,7 @@ function AppShell() {
                 />
               </div>
               <div className="dialog-footer">
-                <button type="button" className="btn btn-secondary glass-interactive" onClick={() => setActiveModal(null)}>
+                <button type="button" className="btn btn-secondary glass-interactive" onClick={closeModal}>
                   Cancel
                 </button>
                 <button type="submit" className="btn btn-primary glass-interactive">
@@ -2242,6 +2589,57 @@ function AppShell() {
       </dialog>
 
 
+
+      {showWelcomeWizard && liveUser && (
+        <WelcomeWizard
+          user={liveUser}
+          apiConnected={apiConnected}
+          onApplyOrgProfile={({ orgName, accent, terminology }) => {
+            setBranding((prev) => ({
+              ...prev,
+              org_name: orgName,
+              accent_hex: accent,
+              terminology: { ...prev.terminology, ...terminology },
+            }));
+          }}
+          onSiteCreated={(st) => {
+            setSites((prev) => [...prev, { ...st, active: true }]);
+            setSelectedSiteId(st.id);
+          }}
+          onInviteCreated={(inv) => {
+            setInvites((prev) => [
+              {
+                id: inv.id,
+                token: inv.token,
+                url: inv.url,
+                email: inv.email,
+                roleId: "role-site-sup",
+                team: inv.team,
+                managerId: null,
+                assignedSites: [],
+                status: "PENDING",
+                expiresAt: "7 days",
+              },
+              ...prev,
+            ]);
+          }}
+          onComplete={(startTour) => {
+            try { localStorage.setItem(`warden_fre_done_${liveUser.id}`, "1"); } catch {}
+            setShowWelcomeWizard(false);
+            if (startTour) setShowTour(true);
+          }}
+        />
+      )}
+
+      {showTour && (
+        <GuidedTour
+          onNavigate={(target) => setPage(target)}
+          onClose={() => {
+            setShowTour(false);
+            setPage("hub");
+          }}
+        />
+      )}
 
       {onboardingState && (
         <OnboardingFlow

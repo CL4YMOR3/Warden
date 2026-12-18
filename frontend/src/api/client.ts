@@ -14,7 +14,6 @@ export const tokenStore = {
       /* ignore private mode storage errors */
     }
   },
-  // Backward-compatible helper (refresh token is now stored in an HttpOnly cookie by FastAPI)
   set: (access: string, _refresh?: string) => {
     tokenStore.setAccess(access);
   },
@@ -28,37 +27,59 @@ export const tokenStore = {
   },
 };
 
-async function tryRefresh(): Promise<string | null> {
-  const res = await fetch(`${API_BASE}/auth/refresh`, {
-    method: "POST",
-    credentials: "include",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({}),
-  });
-  if (!res.ok) {
-    tokenStore.clear();
-    return null;
+async function fetchWithTimeout(url: string, init: RequestInit = {}, timeoutMs = 15000): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
   }
-  const data = await res.json();
-  tokenStore.setAccess(data.access_token);
-  return data.access_token;
 }
 
-export async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
+async function tryRefresh(): Promise<string | null> {
+  try {
+    const res = await fetchWithTimeout(
+      `${API_BASE}/auth/refresh`,
+      {
+        method: "POST",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({}),
+      },
+      10000
+    );
+    if (!res.ok) {
+      tokenStore.clear();
+      return null;
+    }
+    const data = await res.json();
+    tokenStore.setAccess(data.access_token);
+    return data.access_token;
+  } catch {
+    return null;
+  }
+}
+
+export async function apiFetch<T>(path: string, init: RequestInit = {}, timeoutMs = 15000): Promise<T> {
   const isFormData = init.body instanceof FormData;
   const makeRequest = (token: string | null) =>
-    fetch(`${API_BASE}${path}`, {
-      ...init,
-      credentials: "include",
-      headers: {
-        ...(isFormData ? {} : { "Content-Type": "application/json" }),
-        ...(token ? { Authorization: `Bearer ${token}` } : {}),
-        ...init.headers,
+    fetchWithTimeout(
+      `${API_BASE}${path}`,
+      {
+        ...init,
+        credentials: "include",
+        headers: {
+          ...(isFormData ? {} : { "Content-Type": "application/json" }),
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          ...init.headers,
+        },
       },
-    });
+      timeoutMs
+    );
 
   let res = await makeRequest(tokenStore.getAccess());
-  if (res.status === 401 && path !== "/auth/login" && path !== "/auth/signup") {
+  if (res.status === 401 && path !== "/auth/login" && path !== "/auth/signup" && path !== "/auth/bootstrap-status") {
     const newAccess = await tryRefresh();
     if (newAccess) res = await makeRequest(newAccess);
   }
@@ -73,59 +94,49 @@ export async function apiFetch<T>(path: string, init: RequestInit = {}): Promise
 export const wardenApi = {
   async checkReady(): Promise<boolean> {
     try {
-      const res = await fetch(`${API_BASE}/auth/bootstrap-status`, { credentials: "include" });
+      const res = await fetchWithTimeout(`${API_BASE}/auth/bootstrap-status`, { credentials: "include" }, 8000);
       return res.ok;
     } catch {
       return false;
     }
   },
-  bootstrapStatus: () => apiFetch<{ needs_super_admin: boolean }>("/auth/bootstrap-status"),
+  bootstrapStatus: () => apiFetch<{ needs_super_admin: boolean }>("/auth/bootstrap-status", {}, 8000),
   signup: (body: { org_name: string; full_name: string; email: string; password: string; invite_token?: string }) =>
     apiFetch<{ access_token: string; user: unknown }>("/auth/signup", { method: "POST", body: JSON.stringify(body) }),
   login: (body: { email: string; password: string }) =>
     apiFetch<{ access_token: string; user: unknown }>("/auth/login", { method: "POST", body: JSON.stringify(body) }),
   logout: () => apiFetch<void>("/auth/logout", { method: "POST" }),
-  me: () => apiFetch<{
-    id: string;
-    email: string;
-    full_name: string;
-    org_name: string;
-    team_name: string;
-    is_superuser: boolean;
-    roles: string[];
-    permissions: string[];
-  }>("/auth/me"),
+  me: () =>
+    apiFetch<{
+      id: string;
+      email: string;
+      full_name: string;
+      org_name: string;
+      team_name: string;
+      is_superuser: boolean;
+      roles: string[];
+      permissions: string[];
+    }>("/auth/me", {}, 10000),
+
+  // Sites & Attendance
+  listSites: () => apiFetch<any[]>("/attendance/sites"),
+  createSite: (body: { name: string; code: string; latitude: number; longitude: number; geofence_radius_m: number }) =>
+    apiFetch<any>("/attendance/sites", { method: "POST", body: JSON.stringify(body) }),
+  manualAttendance: (body: Record<string, unknown>) =>
+    apiFetch<any>("/attendance/manual", { method: "POST", body: JSON.stringify(body) }),
+
+  // Departments, Employees, Shifts, Leaves, Claims
+  listDepartments: () => apiFetch<any[]>("/shifts/departments"),
+  createDepartment: (body: { code: string; name: string }) =>
+    apiFetch<any>("/shifts/departments", { method: "POST", body: JSON.stringify(body) }),
+  listEmployees: () => apiFetch<any[]>("/shifts/employees"),
   createEmployee: (body: Record<string, unknown>) =>
-    apiFetch<unknown>("/shifts/employees", { method: "POST", body: JSON.stringify(body) }),
+    apiFetch<any>("/shifts/employees", { method: "POST", body: JSON.stringify(body) }),
   updateEmployee: (id: string, body: Record<string, unknown>) =>
-    apiFetch<unknown>(`/shifts/employees/${id}`, { method: "PUT", body: JSON.stringify(body) }),
-  deleteEmployee: (id: string) =>
-    apiFetch<void>(`/shifts/employees/${id}`, { method: "DELETE" }),
-  createShift: (body: Record<string, unknown>) =>
-    apiFetch<unknown>("/shifts/types", { method: "POST", body: JSON.stringify(body) }),
-  toggleShift: (id: string) =>
-    apiFetch<unknown>(`/shifts/types/${id}/toggle`, { method: "PATCH" }),
-  createLeave: (body: Record<string, unknown>) =>
-    apiFetch<unknown>("/shifts/leaves", { method: "POST", body: JSON.stringify(body) }),
-  reviewLeave: (id: string, status: "APPROVED" | "REJECTED") =>
-    apiFetch<unknown>(`/shifts/leaves/${id}`, { method: "PATCH", body: JSON.stringify({ status }) }),
-  createClaim: (body: Record<string, unknown>) =>
-    apiFetch<unknown>("/shifts/claims", { method: "POST", body: JSON.stringify(body) }),
-  reviewClaim: (id: string, status: "APPROVED" | "REJECTED" | "SETTLED") =>
-    apiFetch<unknown>(`/shifts/claims/${id}`, { method: "PATCH", body: JSON.stringify({ status }) }),
-  createItem: (body: Record<string, unknown>) =>
-    apiFetch<unknown>("/inventory/items", { method: "POST", body: JSON.stringify(body) }),
-  updateItem: (id: string, body: Record<string, unknown>) =>
-    apiFetch<unknown>(`/inventory/items/${id}`, { method: "PUT", body: JSON.stringify(body) }),
-  postMove: (body: Record<string, unknown>) =>
-    apiFetch<unknown>("/inventory/moves", { method: "POST", body: JSON.stringify(body) }),
-  listUsers: () => apiFetch<unknown[]>("/rbac/users"),
-  getOrgTree: () => apiFetch<{ tree: Record<string, unknown[]>; total_users: number }>("/rbac/org-tree"),
-  listInvites: () => apiFetch<unknown[]>("/rbac/invites"),
-  createInvite: (body: Record<string, unknown>) =>
-    apiFetch<unknown>("/rbac/invites", { method: "POST", body: JSON.stringify(body) }),
-  revokeInvite: (id: string) => apiFetch<unknown>(`/rbac/invites/${id}`, { method: "DELETE" }),
-  listEmployees: () => apiFetch<unknown[]>("/shifts/employees"),
+    apiFetch<any>(`/shifts/employees/${id}`, { method: "PUT", body: JSON.stringify(body) }),
+  deleteEmployee: (id: string) => apiFetch<void>(`/shifts/employees/${id}`, { method: "DELETE" }),
+  offboardEmployee: (id: string, body: { left_at: string; exit_reason?: string }) =>
+    apiFetch<any>(`/shifts/employees/${id}/offboard`, { method: "POST", body: JSON.stringify(body) }),
   revealEmployeeKyc: (id: string) =>
     apiFetch<{ employee_id: string; aadhaar_no: string; pan_no: string; voter_id_no: string }>(
       `/shifts/employees/${id}/kyc/reveal`,
@@ -134,12 +145,57 @@ export const wardenApi = {
   uploadEmployeePhoto: (id: string, file: File) => {
     const form = new FormData();
     form.append("file", file);
-    return apiFetch<unknown>(`/shifts/employees/${id}/photo`, { method: "POST", body: form });
+    return apiFetch<any>(`/shifts/employees/${id}/photo`, { method: "POST", body: form });
   },
-  listShifts: () => apiFetch<unknown[]>("/shifts/types"),
-  listLeaves: () => apiFetch<unknown[]>("/shifts/leaves"),
-  listClaims: () => apiFetch<unknown[]>("/shifts/claims"),
-  listItems: () => apiFetch<unknown[]>("/inventory/items"),
-  listLedger: () => apiFetch<unknown[]>("/inventory/ledger"),
-  reverseMove: (id: string) => apiFetch<unknown>(`/inventory/moves/${id}/reverse`, { method: "POST" }),
+  listShifts: () => apiFetch<any[]>("/shifts/types"),
+  createShift: (body: Record<string, unknown>) =>
+    apiFetch<any>("/shifts/types", { method: "POST", body: JSON.stringify(body) }),
+  toggleShift: (id: string) => apiFetch<any>(`/shifts/types/${id}/toggle`, { method: "PATCH" }),
+  listLeaves: () => apiFetch<any[]>("/shifts/leaves"),
+  createLeave: (body: Record<string, unknown>) =>
+    apiFetch<any>("/shifts/leaves", { method: "POST", body: JSON.stringify(body) }),
+  reviewLeave: (id: string, status: "APPROVED" | "REJECTED") =>
+    apiFetch<any>(`/shifts/leaves/${id}`, { method: "PATCH", body: JSON.stringify({ status }) }),
+  listClaims: () => apiFetch<any[]>("/shifts/claims"),
+  createClaim: (body: Record<string, unknown>) =>
+    apiFetch<any>("/shifts/claims", { method: "POST", body: JSON.stringify(body) }),
+  reviewClaim: (id: string, status: "APPROVED" | "REJECTED" | "SETTLED") =>
+    apiFetch<any>(`/shifts/claims/${id}`, { method: "PATCH", body: JSON.stringify({ status }) }),
+
+  // Inventory & Site Stock
+  listWarehouses: () => apiFetch<any[]>("/inventory/warehouses"),
+  createWarehouse: (body: { code: string; name: string; address?: string }) =>
+    apiFetch<any>("/inventory/warehouses", { method: "POST", body: JSON.stringify(body) }),
+  listItems: () => apiFetch<any[]>("/inventory/items"),
+  createItem: (body: Record<string, unknown>) =>
+    apiFetch<any>("/inventory/items", { method: "POST", body: JSON.stringify(body) }),
+  updateItem: (id: string, body: Record<string, unknown>) =>
+    apiFetch<any>(`/inventory/items/${id}`, { method: "PUT", body: JSON.stringify(body) }),
+  listBalances: () => apiFetch<any[]>("/inventory/balances"),
+  listLedger: () => apiFetch<any[]>("/inventory/ledger"),
+  postMove: (body: Record<string, unknown>) =>
+    apiFetch<any>("/inventory/moves", { method: "POST", body: JSON.stringify(body) }),
+  postTransfer: (body: Record<string, unknown>) =>
+    apiFetch<any[]>("/inventory/transfers", { method: "POST", body: JSON.stringify(body) }),
+  reverseMove: (id: string) => apiFetch<any>(`/inventory/moves/${id}/reverse`, { method: "POST" }),
+
+  // Payroll / Wages
+  listWageRules: () => apiFetch<any[]>("/payroll/rules"),
+  createWageRule: (body: Record<string, unknown>) =>
+    apiFetch<any>("/payroll/rules", { method: "POST", body: JSON.stringify(body) }),
+  toggleWageRule: (id: string) => apiFetch<any>(`/payroll/rules/${id}/toggle`, { method: "PATCH" }),
+  listPayrollRuns: () => apiFetch<any[]>("/payroll/runs"),
+  lockPayrollRun: (id: string) => apiFetch<any>(`/payroll/runs/${id}/lock`, { method: "POST" }),
+
+  // RBAC, Users, Invites, Audit & Branding
+  listRoles: () => apiFetch<any[]>("/rbac/roles"),
+  listUsers: () => apiFetch<any[]>("/rbac/users"),
+  getOrgTree: () => apiFetch<{ tree: Record<string, any[]>; total_users: number }>("/rbac/org-tree"),
+  listInvites: () => apiFetch<any[]>("/rbac/invites"),
+  createInvite: (body: Record<string, unknown>) =>
+    apiFetch<any>("/rbac/invites", { method: "POST", body: JSON.stringify(body) }),
+  revokeInvite: (id: string) => apiFetch<any>(`/rbac/invites/${id}`, { method: "DELETE" }),
+  listAuditLogs: () => apiFetch<any[]>("/rbac/audit-logs"),
+  updateBranding: (body: Record<string, unknown>) =>
+    apiFetch<any>("/config/branding", { method: "PUT", body: JSON.stringify(body) }),
 };
