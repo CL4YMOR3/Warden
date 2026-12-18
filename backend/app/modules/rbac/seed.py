@@ -43,7 +43,7 @@ ROLE_MATRIX = {
         "inventory:read", "inventory:write",
     ],
     "StoreKeeper": [
-        "inventory:read", "inventory:write", "inventory:adjust",
+        "attendance:read", "inventory:read", "inventory:write", "inventory:adjust",
     ],
     "Viewer": [
         "shifts:read", "attendance:read", "inventory:read",
