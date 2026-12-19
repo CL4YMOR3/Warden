@@ -284,3 +284,279 @@ async def test_employee_kyc_encryption_shifts_leaves_and_inventory_reversals(cli
     assert rev_move.status_code == 201
     assert rev_move.json()["qty_delta"] == "20.000"
     assert (await client.post(f"/api/v1/inventory/moves/{use.json()['id']}/reverse", headers=headers)).status_code == 400
+
+
+@pytest.mark.asyncio
+async def test_face_geofence_punch_in_out_force_override_and_password_reset(client_and_db):
+    client, _ = client_and_db
+
+    # 0. Health endpoints (GET & HEAD)
+    assert (await client.get("/health")).status_code == 200
+    assert (await client.head("/health")).status_code == 200
+
+    # 1. Bootstrap Super Admin
+    signup = await client.post(
+        "/api/v1/auth/signup",
+        json={
+            "org_name": "Eastern Rail & Interiors",
+            "full_name": "Rajesh Director",
+            "email": "rajesh@easternrail.in",
+            "password": "OldPassword123!",
+        },
+    )
+    assert signup.status_code == 201
+    admin_id = signup.json()["user"]["id"]
+    headers = {"Authorization": f"Bearer {signup.json()['access_token']}"}
+
+    # 2. Create site with geofence ON and 150m radius + employee
+    site_res = await client.post(
+        "/api/v1/attendance/sites",
+        headers=headers,
+        json={
+            "code": "IIT-LH1",
+            "name": "IIT Dhanbad Lecture Hall",
+            "latitude": 23.8143,
+            "longitude": 86.4412,
+            "radius_meters": 150.0,
+            "geofence_enabled": True,
+        },
+    )
+    assert site_res.status_code == 201, site_res.text
+    site = site_res.json()
+    assert site["geofence_enabled"] is True
+    assert site["radius_meters"] == 150.0
+
+    dept = (await client.post("/api/v1/shifts/departments", headers=headers, json={"code": "WLD", "name": "Welding"})).json()
+    emp = (
+        await client.post(
+            "/api/v1/shifts/employees",
+            headers=headers,
+            json={
+                "employee_code": "WKR-01",
+                "full_name": "Manoj Mahto",
+                "phone": "9832200401",
+                "joined_at": "2026-07-01",
+                "department_id": dept["id"],
+                "site_id": site["id"],
+                "designation": "Welder",
+            },
+        )
+    ).json()
+
+    # 3. Enroll 128-D face embedding and verify face_enrolled=True in list_employees
+    emb = [0.12 if i % 2 == 0 else -0.08 for i in range(128)]
+    enr = await client.post(
+        "/api/v1/attendance/face/enroll",
+        headers=headers,
+        json={"employee_id": emp["id"], "embedding": emb},
+    )
+    assert enr.status_code == 200, enr.text
+    emps_list = (await client.get("/api/v1/shifts/employees", headers=headers)).json()
+    assert any(e["id"] == emp["id"] and e["face_enrolled"] is True for e in emps_list)
+
+    # 4. Out-of-radius face check-in must fail with HTTP 403 when geofence_enabled=True
+    far = await client.post(
+        "/api/v1/attendance/face/checkin",
+        headers=headers,
+        json={
+            "embedding": emb,
+            "liveness_verified": True,
+            "site_id": site["id"],
+            "latitude": 23.8250,
+            "longitude": 86.4550,
+            "punch_type": "IN",
+        },
+    )
+    assert far.status_code == 403, far.text
+
+    # 5. Inside-radius Punch In succeeds
+    pin = await client.post(
+        "/api/v1/attendance/face/checkin",
+        headers=headers,
+        json={
+            "embedding": emb,
+            "liveness_verified": True,
+            "site_id": site["id"],
+            "latitude": 23.8144,
+            "longitude": 86.4413,
+            "punch_type": "IN",
+        },
+    )
+    assert pin.status_code == 200, pin.text
+    pin_data = pin.json()
+    assert pin_data["matched"] is True
+    assert pin_data["punch_type"] == "IN"
+    assert pin_data["first_in"] is not None
+
+    # 6. Toggle geofence_enabled=False and widen radius via PATCH /attendance/sites/{id}
+    patch_res = await client.patch(
+        f"/api/v1/attendance/sites/{site['id']}",
+        headers=headers,
+        json={"geofence_enabled": False, "radius_meters": 500.0},
+    )
+    assert patch_res.status_code == 200, patch_res.text
+    assert patch_res.json()["geofence_enabled"] is False
+    assert patch_res.json()["radius_meters"] == 500.0
+
+    # 7. Now Punch Out succeeds even without GPS when geofence_enabled=False
+    pout = await client.post(
+        "/api/v1/attendance/face/checkin",
+        headers=headers,
+        json={
+            "embedding": emb,
+            "liveness_verified": True,
+            "site_id": site["id"],
+            "punch_type": "OUT",
+        },
+    )
+    assert pout.status_code == 200, pout.text
+    assert pout.json()["punch_type"] == "OUT"
+    assert pout.json()["last_out"] is not None
+    assert pout.json()["worked_minutes"] >= 1
+
+    # 8. Force Punch-Out override on a manual open record + audit log check
+    from datetime import date, datetime, timezone
+    today_iso = date.today().isoformat()
+    fpo = await client.post(
+        "/api/v1/attendance/force-punch-out",
+        headers=headers,
+        json={
+            "employee_id": emp["id"],
+            "attendance_date": today_iso,
+            "punch_out_time": datetime.now(timezone.utc).isoformat(),
+            "reason": "Supervisor forgot end-of-shift scan",
+        },
+    )
+    assert fpo.status_code == 200, fpo.text
+    logs = (await client.get("/api/v1/rbac/audit-logs", headers=headers)).json()
+    assert any(l["action"] == "attendance.force_punch_out" for l in logs)
+
+    # 9. Admin password reset -> reset-password -> reuse rejected -> login with new password
+    adm_rst = await client.post(f"/api/v1/rbac/users/{admin_id}/reset-password", headers=headers)
+    assert adm_rst.status_code == 200, adm_rst.text
+    reset_token = adm_rst.json()["reset_url"].rsplit("/", 1)[-1]
+
+    # Public forgot-password returns generic 200
+    fp = await client.post("/api/v1/auth/forgot-password", json={"email": "rajesh@easternrail.in"})
+    assert fp.status_code == 200
+
+    # Complete reset
+    done = await client.post(
+        "/api/v1/auth/reset-password",
+        json={"token": reset_token, "new_password": "NewPassword456!"},
+    )
+    assert done.status_code == 200, done.text
+
+    # Reusing the same token must fail with 400
+    reuse = await client.post(
+        "/api/v1/auth/reset-password",
+        json={"token": reset_token, "new_password": "AnotherPassword789!"},
+    )
+    assert reuse.status_code == 400
+
+    # Login works with new password
+    login = await client.post(
+        "/api/v1/auth/login",
+        json={"email": "rajesh@easternrail.in", "password": "NewPassword456!"},
+    )
+    assert login.status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_otp_email_verification_password_reset_and_invite_resend(client_and_db, monkeypatch):
+    client, _ = client_and_db
+    sent_emails: list[dict] = []
+
+    async def fake_send(to_email: str, to_name: str, subject: str, html_content: str) -> bool:
+        sent_emails.append({"to": to_email, "subject": subject, "html": html_content})
+        return True
+
+    import re
+    import app.modules.rbac.router as rbac_router
+    monkeypatch.setattr(rbac_router, "send_transactional_email", fake_send)
+    monkeypatch.setattr(rbac_router, "is_email_configured", lambda: True)
+
+    # 1. Bootstrap reports email_verification_required=True when Brevo is configured
+    boot = await client.get("/api/v1/auth/bootstrap-status")
+    assert boot.status_code == 200
+    assert boot.json()["email_verification_required"] is True
+
+    # 2. Request 6-digit signup verification code
+    otp_res = await client.post(
+        "/api/v1/auth/send-verification-code",
+        json={"email": "verify@easternrail.in", "purpose": "SIGNUP"},
+    )
+    assert otp_res.status_code == 200
+    assert otp_res.json()["email_sent"] is True
+    m = re.search(r"\b(\d{6})\b", sent_emails[-1]["subject"])
+    assert m, f"Expected 6-digit code in subject: {sent_emails[-1]['subject']}"
+    signup_code = m.group(1)
+
+    # Wrong code rejected
+    bad_signup = await client.post(
+        "/api/v1/auth/signup",
+        json={
+            "org_name": "Eastern Rail & Interiors",
+            "full_name": "Affan Shazer",
+            "email": "verify@easternrail.in",
+            "password": "StrongPassword1!",
+            "verification_code": "000000" if signup_code != "000000" else "111111",
+        },
+    )
+    assert bad_signup.status_code == 400
+
+    # Valid code succeeds
+    ok_signup = await client.post(
+        "/api/v1/auth/signup",
+        json={
+            "org_name": "Eastern Rail & Interiors",
+            "full_name": "Affan Shazer",
+            "email": "verify@easternrail.in",
+            "password": "StrongPassword1!",
+            "verification_code": signup_code,
+        },
+    )
+    assert ok_signup.status_code == 201
+    admin_token = ok_signup.json()["access_token"]
+    headers = {"Authorization": f"Bearer {admin_token}"}
+
+    # 3. Direct email invite + resend
+    inv_res = await client.post(
+        "/api/v1/rbac/invites",
+        headers=headers,
+        json={"email": "sitelead@easternrail.in", "role_name": "SiteSupervisor", "team_name": "Field Ops"},
+    )
+    assert inv_res.status_code == 201
+    inv_body = inv_res.json()
+    assert inv_body["email_sent"] is True
+    assert sent_emails[-1]["to"] == "sitelead@easternrail.in"
+
+    resend_res = await client.post(f"/api/v1/rbac/invites/{inv_body['id']}/resend", headers=headers)
+    assert resend_res.status_code == 200
+    assert resend_res.json()["email_sent"] is True
+
+    # 4. Forgot password -> reset via 6-digit OTP code
+    fp_res = await client.post(
+        "/api/v1/auth/forgot-password",
+        json={"email": "verify@easternrail.in"},
+    )
+    assert fp_res.status_code == 200
+    m2 = re.search(r"\b(\d{6})\b", sent_emails[-1]["subject"])
+    assert m2, f"Expected 6-digit reset code in subject: {sent_emails[-1]['subject']}"
+    reset_code = m2.group(1)
+
+    rp_res = await client.post(
+        "/api/v1/auth/reset-password",
+        json={
+            "email": "verify@easternrail.in",
+            "code": reset_code,
+            "new_password": "BrandNewPassword9!",
+        },
+    )
+    assert rp_res.status_code == 200
+
+    login_res = await client.post(
+        "/api/v1/auth/login",
+        json={"email": "verify@easternrail.in", "password": "BrandNewPassword9!"},
+    )
+    assert login_res.status_code == 200

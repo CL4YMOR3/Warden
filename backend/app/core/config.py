@@ -38,6 +38,10 @@ class Settings(BaseSettings):
     ENFORCE_GEOFENCE: bool = True
     LOGIN_RATE_LIMIT_PER_MIN: int = 10
 
+    BREVO_API_KEY: str = ""  # Free Brevo REST API key (300 emails/day, no SMTP ports)
+    EMAIL_FROM: str = ""  # Verified sender email in Brevo
+    EMAIL_FROM_NAME: str = "Warden"
+
     SEED_ADMIN_EMAIL: str = "admin@warden.local"
     SEED_ADMIN_PASSWORD: str = DEFAULT_ADMIN_PASSWORD
     SEED_ADMIN_NAME: str = "Super Admin"

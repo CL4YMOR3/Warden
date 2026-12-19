@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from "react";
-import { DownloadSimple as Download, LockSimple as Lock, Plus, SlidersHorizontal as Sliders } from "@phosphor-icons/react";
+import { DownloadSimple as Download, LockSimple as Lock, Plus, Printer, SlidersHorizontal as Sliders } from "@phosphor-icons/react";
 import { useTheme } from "../context/ThemeContext";
 import { LiquidSegmentedControl } from "../components/LiquidSegmentedControl";
 import {

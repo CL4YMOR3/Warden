@@ -1,5 +1,5 @@
 from datetime import date, datetime
-from typing import Any
+from typing import Any, Literal
 from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -9,8 +9,18 @@ class WorkSiteCreate(BaseModel):
     name: str
     latitude: float
     longitude: float
-    radius_meters: float = Field(default=150.0, gt=5)
+    radius_meters: float = Field(default=150.0, ge=25.0, le=5000.0)
+    geofence_enabled: bool = True
     department_id: UUID | None = None
+
+
+class WorkSiteUpdate(BaseModel):
+    name: str | None = None
+    latitude: float | None = None
+    longitude: float | None = None
+    radius_meters: float | None = Field(default=None, ge=25.0, le=5000.0)
+    geofence_enabled: bool | None = None
+    is_active: bool | None = None
 
 
 class WorkSiteOut(WorkSiteCreate):
@@ -36,6 +46,14 @@ class AttendanceOut(BaseModel):
     worked_minutes: int
     overtime_minutes: int
     status: str
+    missed_punch_out: bool = False
+
+
+class ForcePunchOutRequest(BaseModel):
+    employee_id: UUID
+    attendance_date: date
+    punch_out_time: datetime
+    reason: str = Field(min_length=5, max_length=240)
 
 
 class AttendanceManualUpsert(BaseModel):
@@ -60,6 +78,8 @@ class FaceCheckInRequest(BaseModel):
     latitude: float | None = None
     longitude: float | None = None
     device_name: str = "MOBILE_FACE"
+    punch_type: Literal["IN", "OUT", "AUTO"] = "AUTO"
+    site_id: UUID | None = None
 
 
 class FaceCheckInOut(BaseModel):
@@ -71,6 +91,10 @@ class FaceCheckInOut(BaseModel):
     punched_at: datetime | None
     site_name: str | None = None
     geofence_distance_m: float | None = None
+    punch_type: str | None = None
+    first_in: datetime | None = None
+    last_out: datetime | None = None
+    worked_minutes: int | None = None
 
 
 class WebAuthnChallengeOut(BaseModel):

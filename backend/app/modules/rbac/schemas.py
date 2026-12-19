@@ -1,5 +1,5 @@
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 from uuid import UUID
 from pydantic import BaseModel, ConfigDict, EmailStr, Field
 
@@ -15,6 +15,7 @@ class SignupRequest(BaseModel):
     email: EmailStr
     password: str = Field(min_length=8, max_length=128)
     invite_token: str | None = None
+    verification_code: str | None = Field(default=None, min_length=6, max_length=6)
 
 
 class RefreshRequest(BaseModel):
@@ -124,6 +125,7 @@ class InviteOut(BaseModel):
     status: str
     expires_at: datetime
     created_at: datetime
+    email_sent: bool = False
 
 
 class InvitePreviewOut(BaseModel):
@@ -144,3 +146,25 @@ class AuditLogOut(BaseModel):
     details: dict[str, Any]
     ip_address: str
     created_at: datetime
+
+
+class ForgotPasswordRequest(BaseModel):
+    email: EmailStr
+
+
+class SendVerificationCodeRequest(BaseModel):
+    email: EmailStr
+    purpose: Literal["SIGNUP", "PASSWORD_RESET"] = "SIGNUP"
+
+
+class ResetPasswordRequest(BaseModel):
+    token: str | None = Field(default=None, min_length=12, max_length=128)
+    email: EmailStr | None = None
+    code: str | None = Field(default=None, min_length=6, max_length=6)
+    new_password: str = Field(min_length=8, max_length=128)
+
+
+class AdminResetPasswordOut(BaseModel):
+    email_sent: bool
+    reset_url: str
+    expires_at: datetime

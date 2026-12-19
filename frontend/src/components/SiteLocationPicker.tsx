@@ -7,6 +7,7 @@ interface SiteLocationPickerProps {
   lat: string;
   lng: string;
   radiusM: string;
+  geofenceEnabled?: boolean;
   onChange: (next: { lat: string; lng: string }) => void;
 }
 
@@ -22,6 +23,7 @@ export const SiteLocationPicker: React.FC<SiteLocationPickerProps> = ({
   lat,
   lng,
   radiusM,
+  geofenceEnabled = true,
   onChange,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
@@ -130,7 +132,12 @@ export const SiteLocationPicker: React.FC<SiteLocationPickerProps> = ({
       map.panTo([nLat, nLng]);
     }
     circle.setRadius(nRad);
-  }, [lat, lng, radiusM]);
+    circle.setStyle({
+      opacity: geofenceEnabled ? 0.9 : 0.18,
+      fillOpacity: geofenceEnabled ? 0.14 : 0.03,
+      dashArray: geofenceEnabled ? undefined : "6 6",
+    });
+  }, [lat, lng, radiusM, geofenceEnabled]);
 
   const handleSearch = async () => {
     const q = query.trim();

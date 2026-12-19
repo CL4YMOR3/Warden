@@ -12,8 +12,9 @@ import {
   Plus,
   SlidersHorizontal,
   SquaresFour,
+  Camera,
+  CheckCircle,
   Sun,
-  UploadSimple,
   UsersThree,
   X,
 } from "@phosphor-icons/react";
@@ -53,6 +54,7 @@ import { WelcomeWizard } from "./components/WelcomeWizard";
 import { SetupChecklist } from "./components/SetupChecklist";
 import { GuidedTour } from "./components/GuidedTour";
 import { SiteLocationPicker } from "./components/SiteLocationPicker";
+import { FaceCameraModal, FaceCaptureResult, FaceCheckInResult } from "./components/FaceCameraModal";
 import { getOfflineQueueCount, registerAutoOfflineSync } from "./utils/offlineQueue";
 
 const PERSIST_KEY = "warden_workspace_state_v1";
@@ -107,9 +109,19 @@ const formatRunLabel = (periodStart: string): string => {
 };
 
 const clearInvitePathFromUrl = () => {
-  if (typeof window !== "undefined" && window.location.pathname.startsWith("/invite/")) {
+  if (
+    typeof window !== "undefined" &&
+    (window.location.pathname.startsWith("/invite/") || window.location.pathname.startsWith("/reset-password/"))
+  ) {
     window.history.replaceState({}, "", "/");
   }
+};
+
+const formatIstTime = (iso?: string | null): string | null => {
+  if (!iso) return null;
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return null;
+  return d.toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit", hour12: false, timeZone: "Asia/Kolkata" });
 };
 
 function loadPersisted<T>(key: string, fallback: T): T {
@@ -155,6 +167,7 @@ function AppShell() {
   const [authChecked, setAuthChecked] = useState<boolean>(false);
   const [liveUser, setLiveUser] = useState<LiveAuthUser | null>(null);
   const [needsSuperAdmin, setNeedsSuperAdmin] = useState<boolean>(false);
+  const [emailVerificationRequired, setEmailVerificationRequired] = useState(false);
   const [showAuthScreen, setShowAuthScreen] = useState<boolean>(() => {
     if (typeof window === "undefined") return false;
     const path = window.location.pathname;
@@ -276,7 +289,8 @@ function AppShell() {
           name: st.name,
           lat: Number(st.latitude ?? 22.5726),
           lng: Number(st.longitude ?? 88.3639),
-          radiusM: Number(st.radius_meters ?? 200),
+          radiusM: Number(st.radius_meters ?? 150),
+          geofenceEnabled: st.geofence_enabled !== false,
           active: st.is_active !== false,
         };
       });
@@ -298,9 +312,14 @@ function AppShell() {
           const wp = wpMap.get(eid);
           const att = attByEmp.get(eid);
           const attStatus: EmployeeItem["statusToday"] =
-            att?.status === "PRESENT" || att?.status === "HALF_DAY" || att?.status === "ABSENT"
+            att?.status === "PRESENT" ||
+            att?.status === "CHECKED_IN" ||
+            att?.status === "HALF_DAY" ||
+            att?.status === "ABSENT"
               ? att.status
               : "PENDING";
+          const inTime = formatIstTime(att?.first_in);
+          const outTime = formatIstTime(att?.last_out);
           return {
             id: eid,
             name: e.full_name,
@@ -320,9 +339,13 @@ function AppShell() {
             deductions: Number(wp?.other_deductions ?? 0),
             faceEnrolled: Boolean(e.face_enrolled),
             statusToday: attStatus,
-            punchTime: att ? `${att.work_date} IST` : null,
+            punchTime: inTime ? (outTime ? `${inTime}–${outTime} IST` : `In ${inTime} IST`) : att ? `${att.work_date} IST` : null,
+            punchInTime: inTime,
+            punchOutTime: outTime,
+            workedMinutes: att?.worked_minutes != null ? Number(att.worked_minutes) : undefined,
+            missedPunchOut: Boolean(att?.missed_punch_out),
             gps: null,
-            distM: null,
+            distM: att?.geofence_distance_m != null ? Math.round(Number(att.geofence_distance_m)) : null,
             isLeft: !e.is_active,
             leftAt: e.left_at || null,
           };
@@ -632,6 +655,7 @@ function AppShell() {
       const boot = await wardenApi.bootstrapStatus();
       setApiConnected(true);
       setNeedsSuperAdmin(boot.needs_super_admin);
+      setEmailVerificationRequired(Boolean(boot.email_verification_required));
       if (boot.needs_super_admin) {
         tokenStore.clear();
         setLiveUser(null);
@@ -681,16 +705,33 @@ function AppShell() {
       unsubscribe();
     };
   }, []);
+
+  const [wakingServer, setWakingServer] = useState(false);
+  useEffect(() => {
+    if (authChecked) {
+      setWakingServer(false);
+      return;
+    }
+    const t = window.setTimeout(() => setWakingServer(true), 3000);
+    return () => window.clearTimeout(t);
+  }, [authChecked]);
+
   const [toasts, setToasts] = useState<ToastItem[]>([]);
 
   // Modal state via native <dialog>
   const [activeModal, setActiveModal] = useState<
-    null | "site" | "employee" | "shift" | "rule" | "stock" | "transfer" | "item" | "reconcile" | "leave" | "claim" | "invite" | "editUser" | "role" | "lock" | "csv"
+    null | "site" | "employee" | "shift" | "rule" | "stock" | "transfer" | "item" | "reconcile" | "leave" | "claim" | "invite" | "editUser" | "role" | "lock"
   >(null);
   const dialogRef = useRef<HTMLDialogElement>(null);
 
   // Form states
-  const [siteForm, setSiteForm] = useState({ name: "", lat: "22.5726", lng: "88.3639", radiusM: "200" });
+  const [siteForm, setSiteForm] = useState({
+    name: "",
+    lat: "22.5726",
+    lng: "88.3639",
+    radiusM: "150",
+    geofenceEnabled: true,
+  });
   const [editingEmpId, setEditingEmpId] = useState<string | null>(null);
   const [empForm, setEmpForm] = useState({
     name: "",
@@ -787,7 +828,10 @@ function AppShell() {
     managerId: "",
     assignedSites: [] as string[],
   });
-  const [csvText, setCsvText] = useState("");
+  const [pendingFaceCapture, setPendingFaceCapture] = useState<FaceCaptureResult | null>(null);
+  const [faceEnrollTarget, setFaceEnrollTarget] = useState<
+    null | { mode: "new" } | { mode: "existing"; empId: string; empName: string }
+  >(null);
 
   const activeRole = roles.find((r) => r.id === activeRoleId) || roles[0];
   const livePerms = useMemo(
@@ -877,15 +921,16 @@ function AppShell() {
   useEffect(() => {
     const dlg = dialogRef.current;
     if (!dlg) return;
-    if (activeModal && !dlg.open) {
+    const shouldShow = Boolean(activeModal) && !faceEnrollTarget;
+    if (shouldShow && !dlg.open) {
       try {
         dlg.showModal();
       } catch {
         dlg.setAttribute("open", "true");
       }
     }
-    if (!activeModal && dlg.open) dlg.close();
-  }, [activeModal]);
+    if (!shouldShow && dlg.open) dlg.close();
+  }, [activeModal, faceEnrollTarget]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -970,20 +1015,166 @@ function AppShell() {
     logAudit(`Marked ${empId} ${status} (${method})`);
   };
 
-  const handleEnrollFace = async (empId: string) => {
-    if (apiConnected && isUuid(empId)) {
-      try {
-        const embedding = Array.from({ length: 128 }, (_, idx) =>
-          Number((Math.sin(idx + empId.charCodeAt(0)) * 0.5).toFixed(4))
-        );
-        await wardenApi.enrollFace({ employee_id: empId, embedding });
-      } catch (err) {
-        pushToast(err instanceof Error ? err.message : "Failed to enroll face profile");
-        return;
+  const handleEnrollFace = (empId: string) => {
+    const emp = employees.find((e) => e.id === empId);
+    setFaceEnrollTarget({
+      mode: "existing",
+      empId,
+      empName: emp?.name || empId,
+    });
+  };
+
+  const handleCompleteFaceEnroll = async (result: FaceCaptureResult) => {
+    if (!faceEnrollTarget) return;
+    if (faceEnrollTarget.mode === "new") {
+      setPendingFaceCapture(result);
+      setEmpForm((prev) => ({ ...prev, photoDataUrl: result.previewUrl }));
+      if (result.photoBlob) {
+        const file = new File([result.photoBlob], `face-${Date.now()}.jpg`, { type: "image/jpeg" });
+        setPendingEmpPhotoFile(file);
       }
+      setFaceEnrollTarget(null);
+      pushToast("Captured 128-D face descriptor");
+      return;
     }
-    setEmployees((prev) => prev.map((e) => (e.id === empId ? { ...e, faceEnrolled: true } : e)));
-    pushToast(`Enrolled 128-D face descriptor for ${empId}`);
+
+    const { empId, empName } = faceEnrollTarget;
+    let updatedPhotoUrl: string | undefined;
+    if (apiConnected && isUuid(empId)) {
+      await wardenApi.enrollFace({
+        employee_id: empId,
+        embedding: result.embedding,
+        model_version: "vladmandic-face-api-128d",
+      });
+      if (result.photoBlob) {
+        const file = new File([result.photoBlob], `face-${empId}.jpg`, { type: "image/jpeg" });
+        const pRes = await wardenApi.uploadEmployeePhoto(empId, file).catch(() => null);
+        if (pRes?.photo_url) {
+          const resolved = resolveApiAssetUrl(pRes.photo_url);
+          updatedPhotoUrl = `${resolved}${resolved.includes("?") ? "&" : "?"}v=${Date.now()}`;
+        }
+      }
+    } else {
+      updatedPhotoUrl = result.previewUrl;
+    }
+    setEmployees((prev) =>
+      prev.map((e) =>
+        e.id === empId
+          ? { ...e, faceEnrolled: true, photoDataUrl: updatedPhotoUrl || e.photoDataUrl }
+          : e
+      )
+    );
+    setFaceEnrollTarget(null);
+    pushToast(`Enrolled AI face profile for ${empName}`);
+    logAudit(`Enrolled live 128-D face profile for ${empName}`);
+  };
+
+  const handleUpdateSiteGeofence = async (siteId: string, geofenceEnabled: boolean, radiusM: number) => {
+    const clampedRadius = Math.max(25, Math.min(5000, Math.round(radiusM)));
+    if (apiConnected && isUuid(siteId)) {
+      await wardenApi.updateSite(siteId, {
+        geofence_enabled: geofenceEnabled,
+        radius_meters: clampedRadius,
+      });
+    }
+    setSites((prev) =>
+      prev.map((s) =>
+        s.id === siteId ? { ...s, geofenceEnabled, radiusM: clampedRadius } : s
+      )
+    );
+    pushToast(
+      geofenceEnabled
+        ? `Geofence updated: ${clampedRadius}m radius`
+        : "Geofence turned off for this site"
+    );
+    logAudit(`Updated site geofence (${geofenceEnabled ? `${clampedRadius}m` : "OFF"})`);
+  };
+
+  const handleFaceCheckInSuccess = (res: FaceCheckInResult, _siteId: string) => {
+    const inTime = formatIstTime(res.first_in);
+    const outTime = formatIstTime(res.last_out);
+    const statusNext: EmployeeItem["statusToday"] = res.punch_type === "OUT" ? "PRESENT" : "CHECKED_IN";
+    setEmployees((prev) =>
+      prev.map((e) => {
+        if (e.name.toLowerCase() !== res.employee_name.toLowerCase() && e.id !== res.employee_code) {
+          return e;
+        }
+        return {
+          ...e,
+          statusToday: statusNext,
+          punchInTime: inTime || e.punchInTime,
+          punchOutTime: outTime || e.punchOutTime,
+          workedMinutes: res.worked_minutes != null ? res.worked_minutes : e.workedMinutes,
+          missedPunchOut: false,
+          punchTime: inTime ? (outTime ? `${inTime}–${outTime} IST` : `In ${inTime} IST`) : e.punchTime,
+          distM: res.geofence_distance_m != null ? Math.round(res.geofence_distance_m) : e.distM,
+        };
+      })
+    );
+    pushToast(
+      `${res.employee_name} — ${res.punch_type === "IN" ? "Punched In" : "Punched Out"}${
+        res.geofence_distance_m != null ? ` (${Math.round(res.geofence_distance_m)}m)` : ""
+      }`
+    );
+    logAudit(`AI Face ${res.punch_type} for ${res.employee_name}`);
+  };
+
+  const handleForcePunchOut = async (
+    empId: string,
+    attendanceDate: string,
+    punchOutIso: string,
+    reason: string
+  ) => {
+    let workedMinutes: number | null = null;
+    if (apiConnected && isUuid(empId)) {
+      const res = await wardenApi.forcePunchOut({
+        employee_id: empId,
+        attendance_date: attendanceDate,
+        punch_out_time: punchOutIso,
+        reason,
+      });
+      workedMinutes = res?.worked_minutes != null ? Number(res.worked_minutes) : null;
+    }
+    const outTime = formatIstTime(punchOutIso);
+    setEmployees((prev) =>
+      prev.map((e) =>
+        e.id === empId
+          ? {
+              ...e,
+              statusToday: "PRESENT",
+              punchOutTime: outTime,
+              workedMinutes: workedMinutes ?? e.workedMinutes,
+              missedPunchOut: false,
+              punchTime: e.punchInTime && outTime ? `${e.punchInTime}–${outTime} IST` : e.punchTime,
+            }
+          : e
+      )
+    );
+    pushToast("Recorded Force Punch Out override");
+    logAudit(`Force punch-out override for ${empId}: ${reason}`);
+  };
+
+  const handleResetUserPassword = async (userId: string) => {
+    if (!apiConnected || !isUuid(userId)) {
+      pushToast("Connect to backend to issue password reset links");
+      return;
+    }
+    try {
+      const targetUser = users.find((u) => u.id === userId);
+      const userLabel = targetUser?.email || targetUser?.name || "user";
+      const res = await wardenApi.adminResetUserPassword(userId);
+      if (res.reset_url && navigator.clipboard) {
+        navigator.clipboard.writeText(res.reset_url).catch(() => {});
+      }
+      pushToast(
+        res.email_sent
+          ? `Reset email sent to ${userLabel} (link also copied)`
+          : `Reset link copied for ${userLabel} (share via WhatsApp)`
+      );
+      logAudit(`Issued password reset for ${userLabel}`);
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : "Failed to create password reset link");
+    }
   };
 
   const handleUploadEmployeePhoto = async (empId: string, file: File) => {
@@ -1052,13 +1243,21 @@ function AppShell() {
     const siteName = siteForm.name.trim();
     const lat = Number(siteForm.lat) || 22.5726;
     const lng = Number(siteForm.lng) || 88.3639;
-    const radiusM = Number(siteForm.radiusM) || 200;
+    const radiusM = Math.max(25, Math.min(5000, Number(siteForm.radiusM) || 150));
+    const geofenceEnabled = siteForm.geofenceEnabled;
     const code = `WH-${siteName.replace(/[^A-Za-z]/g, "").slice(0, 3).toUpperCase() || "NEW"}-${Math.floor(10 + Math.random() * 89)}`;
     let id = code;
     let warehouseId: string | undefined;
     if (apiConnected) {
       try {
-        const res = await wardenApi.createSite({ name: siteName, code, latitude: lat, longitude: lng, radius_meters: radiusM });
+        const res = await wardenApi.createSite({
+          name: siteName,
+          code,
+          latitude: lat,
+          longitude: lng,
+          radius_meters: radiusM,
+          geofence_enabled: geofenceEnabled,
+        });
         id = String(res.id);
         const wh = await wardenApi.createWarehouse({ code, name: siteName, site_id: id }).catch(() => null);
         if (wh?.id) {
@@ -1070,11 +1269,11 @@ function AppShell() {
         return;
       }
     }
-    const newSite: WorkSite = { id, code, warehouseId, name: siteName, lat, lng, radiusM, active: true };
+    const newSite: WorkSite = { id, code, warehouseId, name: siteName, lat, lng, radiusM, geofenceEnabled, active: true };
     setSites((prev) => [...prev, newSite]);
     setSelectedSiteId(id);
     closeModal();
-    setSiteForm({ name: "", lat: "22.5726", lng: "88.3639", radiusM: "200" });
+    setSiteForm({ name: "", lat: "22.5726", lng: "88.3639", radiusM: "150", geofenceEnabled: true });
     pushToast(`Created site ${newSite.name}`);
     logAudit(`Created work site ${newSite.name}`);
   };
@@ -1082,6 +1281,7 @@ function AppShell() {
   const handleOpenEmployeeModal = (editId: string | null, defaultSiteId: string) => {
     setEditingEmpId(editId);
     setPendingEmpPhotoFile(null);
+    setPendingFaceCapture(null);
     if (editId) {
       const existing = employees.find((e) => e.id === editId);
       if (existing) {
@@ -1205,6 +1405,10 @@ function AppShell() {
       pushToast(`Updated ${empForm.name}`);
       logAudit(`Updated employee ${editingEmpId}`);
     } else {
+      if (!pendingFaceCapture) {
+        pushToast("Live face capture is mandatory before onboarding a worker");
+        return;
+      }
       let newId = `EMP-${101 + employees.length}`;
       let aadhaarDisplay = empForm.aadhaarNo.trim();
       let panDisplay = empForm.panNo.trim().toUpperCase();
@@ -1239,12 +1443,24 @@ function AppShell() {
               other_deductions: deductionNum,
             })
             .catch(() => undefined);
-          if (pendingEmpPhotoFile) {
-            const pRes = await wardenApi.uploadEmployeePhoto(newId, pendingEmpPhotoFile).catch(() => null);
+          const photoToUpload =
+            pendingEmpPhotoFile ||
+            (pendingFaceCapture?.photoBlob
+              ? new File([pendingFaceCapture.photoBlob], `face-${newId}.jpg`, { type: "image/jpeg" })
+              : null);
+          if (photoToUpload) {
+            const pRes = await wardenApi.uploadEmployeePhoto(newId, photoToUpload).catch(() => null);
             if (pRes?.photo_url) {
               const resolved = resolveApiAssetUrl(pRes.photo_url);
               savedPhotoUrl = `${resolved}${resolved.includes("?") ? "&" : "?"}v=${Date.now()}`;
             }
+          }
+          if (pendingFaceCapture?.embedding?.length === 128) {
+            await wardenApi.enrollFace({
+              employee_id: newId,
+              embedding: pendingFaceCapture.embedding,
+              model_version: "vladmandic-face-api-128d",
+            });
           }
         } catch (err) {
           pushToast(err instanceof Error ? err.message : "Failed to save employee to Neon");
@@ -1265,7 +1481,7 @@ function AppShell() {
         shift: empForm.shift,
         payType: empForm.payType,
         rate: rateNum,
-        faceEnrolled: false,
+        faceEnrolled: Boolean(pendingFaceCapture?.embedding?.length === 128),
         statusToday: "PENDING",
         punchTime: null,
         gps: null,
@@ -1908,6 +2124,7 @@ function AppShell() {
     let token = `wd-${Math.random().toString(36).slice(2, 10)}`;
     let invId = `INV-${203 + invites.length}`;
     let inviteUrl = `${origin}/invite/${token}`;
+    let inviteEmailSent = false;
     const targetRole = roles.find((r) => r.id === inviteForm.roleId);
     const assignedSites =
       targetRole?.scopeMode === "ALL" ? [] : inviteForm.siteId ? [inviteForm.siteId] : [];
@@ -1923,6 +2140,7 @@ function AppShell() {
         invId = String(res.id);
         token = res.token || token;
         inviteUrl = `${origin}/invite/${token}`;
+        inviteEmailSent = Boolean((res as any).email_sent);
       } catch (err) {
         pushToast(err instanceof Error ? err.message : "Failed to create invite in Neon");
         return;
@@ -1944,7 +2162,12 @@ function AppShell() {
     setInvites((prev) => [created, ...prev]);
     closeModal();
     setInviteForm((p) => ({ ...p, name: "", email: "" }));
-    pushToast(`Created invite link for ${created.inviteeName || created.email}`);
+    if (navigator.clipboard) navigator.clipboard.writeText(inviteUrl).catch(() => {});
+    pushToast(
+      inviteEmailSent
+        ? `Invitation emailed directly to ${created.email} (link also copied)`
+        : `Created invite link for ${created.inviteeName || created.email} (copied to clipboard)`
+    );
     logAudit(`Sent invite link to ${created.email}`);
   };
 
@@ -2168,43 +2391,63 @@ function AppShell() {
     logAudit(`Locked payroll run ${targetRunId}`);
   };
 
-  const handleCsvImport = (e: React.FormEvent) => {
-    e.preventDefault();
-    const lines = csvText.split("\n").map((l) => l.trim()).filter(Boolean);
-    let count = 0;
-    lines.forEach((line) => {
-      const [id, st] = line.split(",").map((s) => s.trim());
-      if (id && (st === "PRESENT" || st === "HALF_DAY" || st === "ABSENT")) {
-        setEmployees((prev) =>
-          prev.map((emp) =>
-            emp.id === id ? { ...emp, statusToday: st, punchTime: "CSV Import IST" } : emp
-          )
-        );
-        count += 1;
-      }
-    });
-    setActiveModal(null);
-    pushToast(`Imported ${count} biometric attendance rows`);
-    logAudit(`Imported ${count} biometric CSV records`);
-  };
-
   const handleExportCsv = () => {
-    const run = runs.find((r) => r.id === selectedRunId) || runs[0] || { id: "current", label: "Current", period: todayIso(), workingDays: 26, status: "DRAFT" as const };
-    const header = "ID,Name,Site,PayType,Gross,Deductions,Net,Status";
+    const run =
+      runs.find((r) => r.id === selectedRunId) ||
+      runs[0] || {
+        id: "current",
+        label: "Current",
+        period: todayIso(),
+        workingDays: 26,
+        status: "DRAFT" as const,
+      };
+    const siteNameById = new Map(sites.map((st) => [st.id, st.name]));
+    const esc = (v: unknown) => `"${String(v ?? "").replace(/"/g, '""')}"`;
+    const header = [
+      "Employee Code",
+      "Name",
+      "Site",
+      "Department",
+      "Pay Type",
+      "Base Rate",
+      "Days Worked",
+      "OT Hours",
+      "Allowances",
+      "Deductions",
+      "Net Payable (INR)",
+      "Run Period",
+      "Run Status",
+    ].join(",");
     const body = visibleEmployees
       .map((emp) => {
         const c = computeBreakdown(emp, run, wageRules, formatMoney);
-        return `${emp.id},"${emp.name}",${emp.siteId},${emp.payType},${c.gross},${c.deductions},${c.net},${emp.isLeft ? "EXIT" : "ACTIVE"}`;
+        return [
+          esc(emp.id.slice(0, 8)),
+          esc(emp.name),
+          esc(siteNameById.get(emp.siteId) || emp.siteId),
+          esc(emp.dept),
+          esc(emp.payType),
+          emp.rate,
+          run.workingDays,
+          emp.otHours,
+          emp.allowances,
+          c.deductions,
+          c.net,
+          esc(run.period),
+          esc(run.status),
+        ].join(",");
       })
       .join("\n");
-    const blob = new Blob([`${header}\n${body}`], { type: "text/csv;charset=utf-8;" });
+    const ym = todayIso().slice(0, 7);
+    const filename = `warden-payroll-${ym}.csv`;
+    const blob = new Blob([`\uFEFF${header}\n${body}`], { type: "text/csv;charset=utf-8;" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `payroll-${run.id}.csv`;
+    a.download = filename;
     a.click();
     URL.revokeObjectURL(url);
-    pushToast(`Exported payroll-${run.id}.csv`);
+    pushToast(`Exported ${filename}`);
   };
 
   const initials = branding.org_name
@@ -2224,10 +2467,12 @@ function AppShell() {
     studio: { title: "Studio", sub: "Set role access, site scopes, and organization appearance" },
   };
 
-  // Extract invite token or route mode (/signup, /login, /invite/<token>)
+  // Extract invite/reset token or route mode (/signup, /login, /invite/<token>, /reset-password/<token>)
   const pathname = typeof window !== "undefined" ? window.location.pathname : "/";
   const urlInviteMatch = pathname.match(/^\/invite\/([^/]+)/);
   const urlInviteToken = urlInviteMatch ? decodeURIComponent(urlInviteMatch[1]) : undefined;
+  const urlResetMatch = pathname.match(/^\/reset-password\/([^/]+)/);
+  const urlResetToken = urlResetMatch ? decodeURIComponent(urlResetMatch[1]) : undefined;
   const initialAuthMode: "login" | "signup" | "invite" | undefined = urlInviteToken
     ? "invite"
     : pathname.startsWith("/signup")
@@ -2242,7 +2487,11 @@ function AppShell() {
         <section className="auth-panel" aria-busy="true" aria-live="polite" style={{ maxWidth: 420, textAlign: "center" }}>
           <img src="/warden-logo.png" alt="Warden logo" className="auth-logo-img" style={{ margin: "0 auto 12px" }} />
           <h1 className="auth-title">Warden</h1>
-          <p className="auth-subtitle">Connecting to workspace...</p>
+          <p className="auth-subtitle">
+            {wakingServer
+              ? "Waking up server (first load can take ~30s)..."
+              : "Connecting to workspace..."}
+          </p>
         </section>
       </main>
     );
@@ -2255,6 +2504,8 @@ function AppShell() {
         needsSuperAdmin={needsSuperAdmin}
         initialMode={initialAuthMode}
         inviteToken={urlInviteToken}
+        resetToken={urlResetToken}
+        emailVerificationRequired={emailVerificationRequired}
         onRetryConnection={() => void verifyBackendAndAuth()}
         onAuthenticated={(u) => {
           setLiveUser(u);
@@ -2419,15 +2670,7 @@ function AppShell() {
                 <Plus size={15} weight="bold" /> Create site
               </button>
             )}
-            {page === "sites" && hasPerm("attendance:take") && (
-              <button
-                type="button"
-                className="btn btn-secondary glass-interactive"
-                onClick={() => setActiveModal("csv")}
-              >
-                <UploadSimple size={15} /> Import CSV
-              </button>
-            )}
+
             {page === "inventory" && hasPerm("inventory:move") && (
               <>
                 <button
@@ -2628,6 +2871,7 @@ function AppShell() {
               searchQuery={searchQuery}
               canTakeAttendance={hasPerm("attendance:take")}
               canCrudEmployees={hasPerm("employees:crud")}
+              canEditSite={hasPerm("sites:create") || hasPerm("attendance:take")}
               offlineMode={offlineMode}
               offlineQueueCount={offlineQueueCount}
               onToggleOffline={setOfflineMode}
@@ -2663,6 +2907,9 @@ function AppShell() {
                 pushToast(`Leave ${status.toLowerCase()}`);
               }}
               onCreateSite={hasPerm("sites:create") ? () => setActiveModal("site") : undefined}
+              onUpdateSiteGeofence={handleUpdateSiteGeofence}
+              onFaceCheckInSuccess={handleFaceCheckInSuccess}
+              onForcePunchOut={handleForcePunchOut}
               onOpenClaimModal={(siteId) => {
                 const firstEmp = visibleEmployees.find((e) => e.siteId === siteId) || visibleEmployees[0];
                 setClaimForm((p) => ({ ...p, siteId, empId: firstEmp?.id || p.empId }));
@@ -2822,6 +3069,24 @@ function AppShell() {
                 setInvites((prev) => prev.map((i) => (i.id === inviteId ? { ...i, status: "REVOKED" } : i)));
                 pushToast("Revoked invite link");
               }}
+              onResetUserPassword={handleResetUserPassword}
+              onResendInviteEmail={async (inv) => {
+                if (!apiConnected || !isUuid(inv.id)) {
+                  pushToast("Connect to backend to send invitation emails");
+                  return;
+                }
+                try {
+                  const res = await wardenApi.resendInvite(inv.id);
+                  if (res.email_sent) {
+                    pushToast(`Invitation emailed directly to ${res.email}`);
+                  } else {
+                    if (navigator.clipboard) navigator.clipboard.writeText(inv.url).catch(() => {});
+                    pushToast(`Email service not configured — invite link copied for ${res.email}`);
+                  }
+                } catch (err) {
+                  pushToast(err instanceof Error ? err.message : "Failed to resend invitation email");
+                }
+              }}
             />
           )}
 
@@ -2907,7 +3172,6 @@ function AppShell() {
               {activeModal === "editUser" && "Edit user role and team"}
               {activeModal === "role" && "Create custom role"}
               {activeModal === "lock" && "Lock payroll run"}
-              {activeModal === "csv" && "Import biometric CSV"}
             </h2>
             <button
               type="button"
@@ -2935,8 +3199,34 @@ function AppShell() {
                 lat={siteForm.lat}
                 lng={siteForm.lng}
                 radiusM={siteForm.radiusM}
+                geofenceEnabled={siteForm.geofenceEnabled}
                 onChange={({ lat, lng }) => setSiteForm((p) => ({ ...p, lat, lng }))}
               />
+              <div
+                className="row-between"
+                style={{
+                  padding: "10px 12px",
+                  borderRadius: 12,
+                  background: "var(--surface-hover)",
+                  gap: 10,
+                  flexWrap: "wrap",
+                }}
+              >
+                <div>
+                  <div style={{ fontSize: 13, fontWeight: 600 }}>Enforce GPS geofence</div>
+                  <div style={{ fontSize: 11.5, color: "var(--text-muted)" }}>
+                    Block punches outside tolerance radius when turned ON.
+                  </div>
+                </div>
+                <label className="row-gap-2" style={{ cursor: "pointer", fontSize: 13, fontWeight: 600 }}>
+                  <input
+                    type="checkbox"
+                    checked={siteForm.geofenceEnabled}
+                    onChange={(e) => setSiteForm((p) => ({ ...p, geofenceEnabled: e.target.checked }))}
+                  />
+                  {siteForm.geofenceEnabled ? "ON" : "OFF"}
+                </label>
+              </div>
               <div className="grid-3">
                 <div>
                   <label className="field-label">Latitude</label>
@@ -2955,14 +3245,28 @@ function AppShell() {
                   />
                 </div>
                 <div>
-                  <label className="field-label">Radius (m)</label>
+                  <label className="field-label">Tolerance radius (m)</label>
                   <input
                     type="number"
+                    min={25}
+                    max={5000}
                     className="field-input mono"
                     value={siteForm.radiusM}
                     onChange={(e) => setSiteForm((p) => ({ ...p, radiusM: e.target.value }))}
                   />
                 </div>
+              </div>
+              <div className="row-gap-2" style={{ flexWrap: "wrap" }}>
+                {[100, 150, 300, 500].map((preset) => (
+                  <button
+                    key={preset}
+                    type="button"
+                    className={`btn btn-sm ${Number(siteForm.radiusM) === preset ? "btn-primary" : "btn-secondary"}`}
+                    onClick={() => setSiteForm((p) => ({ ...p, radiusM: String(preset) }))}
+                  >
+                    {preset}m
+                  </button>
+                ))}
               </div>
               <div className="dialog-footer">
                 <button type="button" className="btn btn-secondary glass-interactive" onClick={closeModal}>
@@ -3104,11 +3408,63 @@ function AppShell() {
                   <input className="field-input mono" placeholder="WB/14/102/448120" value={empForm.voterIdNo} onChange={(e) => setEmpForm((p) => ({ ...p, voterIdNo: e.target.value }))} />
                 </div>
               </div>
+              {!editingEmpId && (
+                <div
+                  className="stack-2"
+                  style={{
+                    padding: "12px 14px",
+                    borderRadius: 14,
+                    border: `1px solid ${pendingFaceCapture ? "#10b981" : "var(--border-subtle)"}`,
+                    background: "var(--surface-hover)",
+                  }}
+                >
+                  <div className="row-between" style={{ gap: 10, flexWrap: "wrap" }}>
+                    <div className="row-gap-2">
+                      {pendingFaceCapture ? (
+                        <CheckCircle size={18} weight="fill" style={{ color: "#10b981" }} />
+                      ) : (
+                        <Camera size={18} />
+                      )}
+                      <div>
+                        <div style={{ fontSize: 13, fontWeight: 600 }}>
+                          {pendingFaceCapture
+                            ? "Live AI face descriptor captured (128-D)"
+                            : "Mandatory live face capture (Step 2)"}
+                        </div>
+                        <div style={{ fontSize: 11.5, color: "var(--text-muted)" }}>
+                          {pendingFaceCapture
+                            ? "Ready to onboard worker for AI face attendance."
+                            : "Capture the worker's face on the supervisor's camera before saving."}
+                        </div>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      className={`btn btn-sm ${pendingFaceCapture ? "btn-secondary" : "btn-primary"} glass-interactive`}
+                      onClick={() => setFaceEnrollTarget({ mode: "new" })}
+                    >
+                      <Camera size={14} /> {pendingFaceCapture ? "Retake face" : "Capture face"}
+                    </button>
+                  </div>
+                  {pendingFaceCapture?.previewUrl && (
+                    <img
+                      src={pendingFaceCapture.previewUrl}
+                      alt="Captured worker face preview"
+                      style={{ width: 72, height: 72, borderRadius: 12, objectFit: "cover" }}
+                    />
+                  )}
+                </div>
+              )}
               <div className="dialog-footer">
                 <button type="button" className="btn btn-secondary glass-interactive" onClick={closeModal}>
                   Cancel
                 </button>
-                <button type="submit" className="btn btn-primary glass-interactive">
+                <button
+                  type="submit"
+                  className="btn btn-primary glass-interactive"
+                  disabled={!editingEmpId && !pendingFaceCapture}
+                  title={!editingEmpId && !pendingFaceCapture ? "Capture worker's live face first" : undefined}
+                >
                   Save employee
                 </button>
               </div>
@@ -3681,29 +4037,24 @@ function AppShell() {
             </div>
           )}
 
-          {activeModal === "csv" && (
-            <form onSubmit={handleCsvImport} className="stack-4">
-              <div>
-                <label className="field-label">Biometric CSV rows (EMP-ID, STATUS, TIME)</label>
-                <textarea
-                  className="field-input mono"
-                  rows={4}
-                  value={csvText}
-                  onChange={(e) => setCsvText(e.target.value)}
-                />
-              </div>
-              <div className="dialog-footer">
-                <button type="button" className="btn btn-secondary glass-interactive" onClick={closeModal}>
-                  Cancel
-                </button>
-                <button type="submit" className="btn btn-primary glass-interactive">
-                  Import punches
-                </button>
-              </div>
-            </form>
-          )}
         </div>
       </dialog>
+
+      <FaceCameraModal
+        open={Boolean(faceEnrollTarget)}
+        mode="enroll"
+        title={
+          faceEnrollTarget?.mode === "existing"
+            ? `Re-enroll Face · ${faceEnrollTarget.empName}`
+            : `Capture Worker Face${empForm.name ? ` · ${empForm.name}` : ""}`
+        }
+        subtitle="Position a single face clearly in the viewfinder to extract a 128-D AI face descriptor."
+        employeeName={
+          faceEnrollTarget?.mode === "existing" ? faceEnrollTarget.empName : empForm.name
+        }
+        onClose={() => setFaceEnrollTarget(null)}
+        onCaptureEnroll={handleCompleteFaceEnroll}
+      />
 
 
 

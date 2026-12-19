@@ -1208,3 +1208,56 @@ dialog.app-dialog::backdrop {
   .fre-dot-label { display: none; }
   .fre-tour-card { bottom: 92px; right: 16px; left: 16px; width: auto; }
 }
+
+
+/* Mobile overflow guard for modals & camera controls */
+@media (max-width: 560px) {
+  dialog.surface-panel {
+    width: calc(100vw - 20px);
+    max-width: calc(100vw - 20px);
+    max-height: 92dvh;
+  }
+  .grid-3 {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* Clean Print Register for Payroll & Attendance */
+@media print {
+  .sidebar,
+  .topbar,
+  .bottom-dock,
+  .scroll-edge-bottom,
+  .toast-region,
+  .btn,
+  .segmented-control,
+  .fre-tour-card,
+  .no-print {
+    display: none !important;
+  }
+  body,
+  .app-shell,
+  .main-canvas,
+  .surface-panel {
+    background: #ffffff !important;
+    color: #0f172a !important;
+    box-shadow: none !important;
+    border: none !important;
+    backdrop-filter: none !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    width: 100% !important;
+    max-width: 100% !important;
+  }
+  table {
+    width: 100% !important;
+    border-collapse: collapse !important;
+    font-size: 11px !important;
+  }
+  th,
+  td {
+    border: 1px solid #cbd5e1 !important;
+    padding: 6px 8px !important;
+    color: #0f172a !important;
+  }
+}

@@ -35,6 +35,7 @@ export interface WorkSite {
   lat: number;
   lng: number;
   radiusM: number;
+  geofenceEnabled?: boolean;
   active: boolean;
 }
 
@@ -83,8 +84,12 @@ export interface EmployeeItem {
   payType: "DAILY" | "MONTHLY";
   rate: number;
   faceEnrolled: boolean;
-  statusToday: "PRESENT" | "HALF_DAY" | "ABSENT" | "PENDING";
+  statusToday: "PRESENT" | "CHECKED_IN" | "HALF_DAY" | "ABSENT" | "PENDING";
   punchTime: string | null;
+  punchInTime?: string | null;
+  punchOutTime?: string | null;
+  workedMinutes?: number;
+  missedPunchOut?: boolean;
   gps: string | null;
   distM: number | null;
   otHours: number;

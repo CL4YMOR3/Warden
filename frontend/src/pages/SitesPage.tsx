@@ -1,7 +1,20 @@
 import React, { useState } from "react";
-import { CalendarCheck, Check, CurrencyInr, Fingerprint, Plus, UserPlus, X } from "@phosphor-icons/react";
+import {
+  CalendarCheck,
+  Camera,
+  Check,
+  ClockCountdown,
+  CurrencyInr,
+  DownloadSimple,
+  MapPin,
+  Plus,
+  SlidersHorizontal,
+  UserPlus,
+  X,
+} from "@phosphor-icons/react";
 import { useTheme } from "../context/ThemeContext";
 import { LiquidSegmentedControl } from "../components/LiquidSegmentedControl";
+import { FaceCameraModal, FaceCheckInResult } from "../components/FaceCameraModal";
 import { AdvanceClaim, EmployeeItem, LeaveRequest, RoleDef, WorkSite } from "../data/v5Store";
 
 interface SitesPageProps {
@@ -15,6 +28,7 @@ interface SitesPageProps {
   searchQuery: string;
   canTakeAttendance: boolean;
   canCrudEmployees: boolean;
+  canEditSite?: boolean;
   offlineMode: boolean;
   offlineQueueCount: number;
   onToggleOffline: (v: boolean) => void;
@@ -27,7 +41,12 @@ interface SitesPageProps {
   onUpdateLeaveStatus: (leaveId: string, status: "APPROVED" | "REJECTED") => void;
   onOpenClaimModal: (siteId: string) => void;
   onCreateSite?: () => void;
+  onUpdateSiteGeofence?: (siteId: string, geofenceEnabled: boolean, radiusM: number) => Promise<void> | void;
+  onFaceCheckInSuccess?: (res: FaceCheckInResult, siteId: string) => void;
+  onForcePunchOut?: (empId: string, attendanceDate: string, punchOutIso: string, reason: string) => Promise<void> | void;
 }
+
+const RADIUS_PRESETS = [100, 150, 300, 500];
 
 export const SitesPage: React.FC<SitesPageProps> = ({
   sites,
@@ -40,11 +59,9 @@ export const SitesPage: React.FC<SitesPageProps> = ({
   searchQuery,
   canTakeAttendance,
   canCrudEmployees,
-  offlineMode,
+  canEditSite = false,
   offlineQueueCount,
-  onToggleOffline,
   onSyncOffline,
-  onMarkAttendance,
   onOpenEmployeeModal,
   onEnrollFace,
   onOffboardEmployee,
@@ -52,11 +69,33 @@ export const SitesPage: React.FC<SitesPageProps> = ({
   onUpdateLeaveStatus,
   onOpenClaimModal,
   onCreateSite,
+  onUpdateSiteGeofence,
+  onFaceCheckInSuccess,
+  onForcePunchOut,
 }) => {
   const { formatMoney } = useTheme();
   const [tab, setTab] = useState<"attendance" | "employees" | "leaves" | "roles">("attendance");
-  const [candidateIdx, setCandidateIdx] = useState(0);
-  const [scanState, setScanState] = useState<"idle" | "scanning" | "verified">("idle");
+
+  // Camera modal state for Kiosk Scan (mode="kiosk") and Roster Check-In (mode="roster")
+  const [cameraModal, setCameraModal] = useState<{
+    open: boolean;
+    mode: "kiosk" | "roster";
+    employeeCode?: string;
+    employeeName?: string;
+    punchType: "IN" | "OUT" | "AUTO";
+  }>({ open: false, mode: "kiosk", punchType: "AUTO" });
+
+  // Inline geofence editor popover
+  const [geoOpen, setGeoOpen] = useState(false);
+  const [geoEnabledDraft, setGeoEnabledDraft] = useState(true);
+  const [geoRadiusDraft, setGeoRadiusDraft] = useState("150");
+  const [geoSaving, setGeoSaving] = useState(false);
+
+  // Force Punch Out modal
+  const [forceOutEmp, setForceOutEmp] = useState<EmployeeItem | null>(null);
+  const [forceOutTime, setForceOutTime] = useState("18:00");
+  const [forceOutReason, setForceOutReason] = useState("");
+  const [forceOutBusy, setForceOutBusy] = useState(false);
 
   const activeSite = sites.find((s) => s.id === selectedSiteId) || sites[0];
   if (!activeSite) {
@@ -83,22 +122,80 @@ export const SitesPage: React.FC<SitesPageProps> = ({
       e.siteId === activeSite.id &&
       (!q || e.name.toLowerCase().includes(q) || e.id.toLowerCase().includes(q) || e.dept.toLowerCase().includes(q))
   );
-  const pending = siteEmps.filter((e) => e.statusToday !== "PRESENT" && e.faceEnrolled && !e.isLeft);
-  const candidate = pending[candidateIdx % Math.max(1, pending.length)] || siteEmps[0];
+  const activeEmps = siteEmps.filter((e) => !e.isLeft);
+  const enrolledCount = activeEmps.filter((e) => e.faceEnrolled).length;
   const assignedRoles = roles.filter((r) => r.scopeMode === "ALL" || r.assignedSites.includes(activeSite.id));
-  const reticleColor = scanState === "verified" ? "#4ade80" : "var(--accent)";
+  const siteGeoOn = activeSite.geofenceEnabled !== false;
 
-  const runFaceScan = () => {
-    if (!candidate || !canTakeAttendance) return;
-    setScanState("scanning");
-    setTimeout(() => {
-      setScanState("verified");
-      onMarkAttendance(candidate.id, "PRESENT", "Face 128-D + GPS", activeSite.id);
-      setTimeout(() => {
-        setScanState("idle");
-        setCandidateIdx((c) => c + 1);
-      }, 650);
-    }, 420);
+  const openGeoEditor = () => {
+    setGeoEnabledDraft(siteGeoOn);
+    setGeoRadiusDraft(String(activeSite.radiusM || 150));
+    setGeoOpen((v) => !v);
+  };
+
+  const handleSaveGeo = async () => {
+    if (!onUpdateSiteGeofence) return;
+    const rad = Math.min(5000, Math.max(25, Number(geoRadiusDraft) || 150));
+    setGeoSaving(true);
+    try {
+      await onUpdateSiteGeofence(activeSite.id, geoEnabledDraft, rad);
+      setGeoOpen(false);
+    } finally {
+      setGeoSaving(false);
+    }
+  };
+
+  const handleExportAttendanceCsv = () => {
+    const today = new Date().toISOString().slice(0, 10);
+    const headers = [
+      "Date",
+      "Employee Code",
+      "Name",
+      "Site",
+      "Punch In",
+      "Punch Out",
+      "Worked Hours",
+      "Geofence Distance (m)",
+      "Status",
+    ];
+    const rows = siteEmps.map((emp) => [
+      today,
+      emp.id,
+      emp.name,
+      activeSite.name,
+      emp.punchInTime || emp.punchTime || "",
+      emp.punchOutTime || "",
+      emp.workedMinutes ? (emp.workedMinutes / 60).toFixed(2) : "",
+      emp.distM != null ? String(emp.distM) : "",
+      emp.statusToday,
+    ]);
+    const csv =
+      "\uFEFF" +
+      [headers, ...rows]
+        .map((r) => r.map((cell) => `"${String(cell).replace(/"/g, '""')}"`).join(","))
+        .join("\n");
+    const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `warden-attendance-${(activeSite.code || activeSite.name).replace(/\s+/g, "-").toLowerCase()}-${today}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleSubmitForceOut = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!forceOutEmp || !onForcePunchOut || forceOutReason.trim().length < 5) return;
+    const today = new Date().toISOString().slice(0, 10);
+    const iso = new Date(`${today}T${forceOutTime}:00`).toISOString();
+    setForceOutBusy(true);
+    try {
+      await onForcePunchOut(forceOutEmp.id, today, iso, forceOutReason.trim());
+      setForceOutEmp(null);
+      setForceOutReason("");
+    } finally {
+      setForceOutBusy(false);
+    }
   };
 
   return (
@@ -106,8 +203,9 @@ export const SitesPage: React.FC<SitesPageProps> = ({
       <section className="grid-3" aria-label="Work sites">
         {sites.map((s) => {
           const emps = employees.filter((e) => e.siteId === s.id && !e.isLeft);
-          const pres = emps.filter((e) => e.statusToday === "PRESENT").length;
+          const pres = emps.filter((e) => e.statusToday === "PRESENT" || e.statusToday === "CHECKED_IN").length;
           const selected = s.id === activeSite.id;
+          const geoOn = s.geofenceEnabled !== false;
           return (
             <button
               key={s.id}
@@ -116,19 +214,18 @@ export const SitesPage: React.FC<SitesPageProps> = ({
               style={{ borderColor: selected ? "var(--accent)" : "var(--border-hairline)" }}
               onClick={() => {
                 onSelectSite(s.id);
-                setCandidateIdx(0);
-                setScanState("idle");
+                setGeoOpen(false);
               }}
             >
               <div className="row-between">
                 <span className="mono tabular muted" style={{ fontSize: 11.5 }}>{s.code || s.id.slice(0, 8)}</span>
-                <span className={`status-pill ${selected ? "status-ok" : "status-neutral"}`}>
-                  {selected ? "Selected" : `${s.radiusM}m pin`}
+                <span className={`status-pill ${geoOn ? (selected ? "status-ok" : "status-neutral") : "status-warn"}`}>
+                  {geoOn ? `Geofence: ${s.radiusM}m` : "Geofence: Off"}
                 </span>
               </div>
               <div style={{ fontSize: 15, fontWeight: 600, marginTop: 6 }}>{s.name}</div>
               <div className="row-between muted" style={{ fontSize: 12, marginTop: 10 }}>
-                <span>{pres}/{emps.length} present today</span>
+                <span>{pres}/{emps.length} active today</span>
                 <span className="mono tabular">{s.lat.toFixed(3)}, {s.lng.toFixed(3)}</span>
               </div>
             </button>
@@ -137,18 +234,27 @@ export const SitesPage: React.FC<SitesPageProps> = ({
       </section>
 
       <div className="surface-panel p-5 stack-4">
-        <div className="row-between">
-          <div>
-            <div className="row-gap-2">
+        <div className="row-between" style={{ flexWrap: "wrap", gap: 12 }}>
+          <div style={{ minWidth: 0 }}>
+            <div className="row-gap-2" style={{ flexWrap: "wrap" }}>
               <h2 className="section-title" style={{ fontSize: 16 }}>{activeSite.name}</h2>
-              <span className="status-pill status-ok mono tabular">
-                <span className="live-dot" />
-                GPS {activeSite.lat.toFixed(4)}, {activeSite.lng.toFixed(4)} · {activeSite.radiusM}m
+              <span className={`status-pill mono tabular ${siteGeoOn ? "status-ok" : "status-warn"}`}>
+                <MapPin size={12} />
+                {siteGeoOn ? `Geofence ${activeSite.radiusM}m` : "Geofence off"}
               </span>
+              {(canEditSite || canCrudEmployees) && onUpdateSiteGeofence && (
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  onClick={openGeoEditor}
+                >
+                  <SlidersHorizontal size={13} /> Geofence
+                </button>
+              )}
             </div>
             <p className="section-sub">
               {canTakeAttendance || canCrudEmployees
-                ? "Supervisor & admin controls active"
+                ? `Supervisor face attendance active · ${enrolledCount}/${activeEmps.length} faces enrolled`
                 : "Read-only executive view — mutations restricted"}
             </p>
           </div>
@@ -166,55 +272,95 @@ export const SitesPage: React.FC<SitesPageProps> = ({
           />
         </div>
 
+        {/* Inline Geofence Settings Panel */}
+        {geoOpen && (
+          <div className="surface-card p-4 stack-3" style={{ borderColor: "var(--accent)" }}>
+            <div className="row-between">
+              <div style={{ fontWeight: 600, fontSize: 13.5 }}>Site geofence settings</div>
+              <button type="button" className="btn btn-ghost btn-sm" onClick={() => setGeoOpen(false)}>
+                <X size={14} />
+              </button>
+            </div>
+            <label className="row-gap-2" style={{ fontSize: 13, cursor: "pointer" }}>
+              <input
+                type="checkbox"
+                checked={geoEnabledDraft}
+                onChange={(e) => setGeoEnabledDraft(e.target.checked)}
+              />
+              <span>Enforce GPS geofence for face check-in at this site</span>
+            </label>
+            <div className="row-gap-2" style={{ flexWrap: "wrap", alignItems: "center" }}>
+              <label className="field-label" style={{ marginBottom: 0 }}>Tolerance radius (m)</label>
+              <input
+                type="number"
+                className="field-input mono tabular"
+                min={25}
+                max={5000}
+                step={25}
+                style={{ width: 100 }}
+                disabled={!geoEnabledDraft}
+                value={geoRadiusDraft}
+                onChange={(e) => setGeoRadiusDraft(e.target.value)}
+              />
+              {RADIUS_PRESETS.map((preset) => (
+                <button
+                  key={preset}
+                  type="button"
+                  className={`btn btn-sm ${Number(geoRadiusDraft) === preset ? "btn-primary" : "btn-secondary"}`}
+                  disabled={!geoEnabledDraft}
+                  onClick={() => setGeoRadiusDraft(String(preset))}
+                >
+                  {preset}m
+                </button>
+              ))}
+              <button
+                type="button"
+                className="btn btn-primary btn-sm glass-interactive"
+                style={{ marginLeft: "auto" }}
+                disabled={geoSaving}
+                onClick={() => void handleSaveGeo()}
+              >
+                {geoSaving ? "Saving..." : "Save geofence"}
+              </button>
+            </div>
+          </div>
+        )}
+
         {tab === "attendance" && (
-          <div className="grid-12">
-            {canTakeAttendance && candidate && (
-              <div className="col-5 surface-card stack-4">
-                <div className="row-between">
-                  <div>
-                    <h3 className="section-title">On-site face &amp; GPS check-in</h3>
-                    <p className="section-sub">Captures IST timestamp + WGS84 coordinates</p>
-                  </div>
-                  <label className="row-gap-2" style={{ fontSize: 12, cursor: "pointer" }}>
-                    <input type="checkbox" checked={offlineMode} onChange={(e) => onToggleOffline(e.target.checked)} />
-                    <span>Offline queue</span>
-                  </label>
-                </div>
-
-                <div className="viewfinder">
-                  <div className="reticle">
-                    <span className="reticle-corner rc-tl" style={{ borderColor: reticleColor }} />
-                    <span className="reticle-corner rc-tr" style={{ borderColor: reticleColor }} />
-                    <span className="reticle-corner rc-bl" style={{ borderColor: reticleColor }} />
-                    <span className="reticle-corner rc-br" style={{ borderColor: reticleColor }} />
-                    <div className="vf-avatar mono">{candidate.name.split(" ").map((w) => w[0]).join("")}</div>
-                    <div style={{ fontSize: 13.5, fontWeight: 500 }}>{candidate.name}</div>
-                    <div className="mono" style={{ fontSize: 11.5, color: "#a1a1a6" }}>{candidate.id}</div>
-                  </div>
-                  <div className="vf-telemetry mono tabular">
-                    <span>EAR: {scanState === "verified" ? "0.19 PASS" : scanState === "scanning" ? "checking..." : "ready"}</span>
-                    <span>GPS: 24m / {activeSite.radiusM}m</span>
-                  </div>
-                </div>
-
-                <div className="row-gap-2">
-                  <button type="button" className="btn btn-primary btn-kiosk" style={{ flex: 1 }} onClick={runFaceScan}>
-                    <Fingerprint size={16} />
-                    <span>{scanState === "scanning" ? "Verifying GPS & face..." : "Verify face & stamp GPS"}</span>
+          <div className="stack-4">
+            <div className="row-between" style={{ flexWrap: "wrap", gap: 10 }}>
+              <div className="row-gap-2" style={{ flexWrap: "wrap" }}>
+                {canTakeAttendance && (
+                  <button
+                    type="button"
+                    className="btn btn-primary glass-interactive"
+                    disabled={enrolledCount === 0}
+                    onClick={() =>
+                      setCameraModal({ open: true, mode: "kiosk", punchType: "AUTO" })
+                    }
+                  >
+                    <Camera size={15} weight="duotone" /> Start Face Kiosk
                   </button>
-                  <button type="button" className="btn btn-secondary btn-kiosk" onClick={() => { setCandidateIdx((c) => c + 1); setScanState("idle"); }}>
-                    Next
-                  </button>
-                </div>
-              </div>
-            )}
-
-            <div className={canTakeAttendance && candidate ? "col-7 surface-card" : "surface-card"} style={{ padding: 0, overflow: "hidden", gridColumn: canTakeAttendance && candidate ? undefined : "span 12" }}>
-              <div className="row-between" style={{ padding: "14px 16px", borderBottom: "1px solid var(--border-hairline)" }}>
-                <h3 className="section-title">Site attendance log (Date, Time IST &amp; GPS)</h3>
-                {offlineQueueCount > 0 && canTakeAttendance && (
-                  <button type="button" className="btn btn-secondary btn-sm" onClick={onSyncOffline}>Sync {offlineQueueCount} queued</button>
                 )}
+                {offlineQueueCount > 0 && canTakeAttendance && (
+                  <button type="button" className="btn btn-secondary btn-sm" onClick={onSyncOffline}>
+                    Sync {offlineQueueCount} queued
+                  </button>
+                )}
+              </div>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm glass-interactive"
+                onClick={handleExportAttendanceCsv}
+              >
+                <DownloadSimple size={14} /> Export Attendance CSV
+              </button>
+            </div>
+
+            <div className="surface-card" style={{ padding: 0, overflow: "hidden" }}>
+              <div className="row-between" style={{ padding: "12px 16px", borderBottom: "1px solid var(--border-hairline)" }}>
+                <h3 className="section-title">Site attendance roster (Face + GPS · Punch In &amp; Out)</h3>
+                <span className="muted" style={{ fontSize: 12 }}>{activeEmps.length} active staff</span>
               </div>
               <div className="table-wrap">
                 <table className="data-table">
@@ -222,44 +368,125 @@ export const SitesPage: React.FC<SitesPageProps> = ({
                     <tr>
                       <th>Staff member</th>
                       <th>Status</th>
-                      <th>Date &amp; time (IST)</th>
-                      <th>GPS &amp; geofence</th>
-                      {canTakeAttendance && <th className="text-right">Record</th>}
+                      <th>Punch In</th>
+                      <th>Punch Out</th>
+                      <th>GPS</th>
+                      {canTakeAttendance && <th className="text-right">Face Verify</th>}
                     </tr>
                   </thead>
                   <tbody>
-                    {siteEmps.map((emp) => (
-                      <tr key={emp.id}>
-                        <td>
-                          <div style={{ fontWeight: 500 }}>{emp.name}</div>
-                          <div className="mono muted" style={{ fontSize: 11.5 }}>{emp.id} · {emp.shift}</div>
-                        </td>
-                        <td>
-                          <span className={`status-pill ${emp.statusToday === "PRESENT" ? "status-ok" : emp.statusToday === "HALF_DAY" ? "status-warn" : emp.statusToday === "ABSENT" ? "status-err" : "status-neutral"}`}>
-                            {emp.statusToday.replace("_", " ")}
-                          </span>
-                        </td>
-                        <td className="mono tabular" style={{ fontSize: 12 }}>{emp.punchTime || <span className="muted">Not recorded</span>}</td>
-                        <td className="mono tabular" style={{ fontSize: 11.5 }}>
-                          {emp.gps ? (
-                            <>
-                              {emp.gps} <span className="status-pill status-ok" style={{ marginLeft: 4 }}>{emp.distM}m OK</span>
-                            </>
-                          ) : (
-                            <span className="muted">--</span>
-                          )}
-                        </td>
-                        {canTakeAttendance && (
-                          <td className="text-right">
-                            <div className="row-gap-2" style={{ justifyContent: "flex-end" }}>
-                              <button type="button" className="btn btn-secondary btn-sm" onClick={() => onMarkAttendance(emp.id, "PRESENT", "Supervisor GPS", activeSite.id)}>In</button>
-                              <button type="button" className="btn btn-ghost btn-sm" onClick={() => onMarkAttendance(emp.id, "HALF_DAY", "Supervisor GPS", activeSite.id)}>Half</button>
-                              <button type="button" className="btn btn-ghost btn-sm" onClick={() => onMarkAttendance(emp.id, "ABSENT", "Supervisor GPS", activeSite.id)}>Abs</button>
+                    {siteEmps.map((emp) => {
+                      const hasIn = Boolean(emp.punchInTime || emp.statusToday === "CHECKED_IN" || emp.statusToday === "PRESENT");
+                      const hasOut = Boolean(emp.punchOutTime || (emp.statusToday === "PRESENT" && emp.workedMinutes && emp.workedMinutes > 0));
+                      return (
+                        <tr key={emp.id}>
+                          <td>
+                            <div style={{ fontWeight: 500 }}>{emp.name}</div>
+                            <div className="mono muted" style={{ fontSize: 11.5 }}>{emp.id} · {emp.shift}</div>
+                          </td>
+                          <td>
+                            <div className="row-gap-2" style={{ flexWrap: "wrap" }}>
+                              <span
+                                className={`status-pill ${
+                                  emp.statusToday === "PRESENT"
+                                    ? "status-ok"
+                                    : emp.statusToday === "CHECKED_IN" || emp.statusToday === "HALF_DAY"
+                                      ? "status-warn"
+                                      : emp.statusToday === "ABSENT"
+                                        ? "status-err"
+                                        : "status-neutral"
+                                }`}
+                              >
+                                {emp.statusToday.replace("_", " ")}
+                              </span>
+                              {emp.missedPunchOut && (
+                                <span className="status-pill status-err">Missed Out</span>
+                              )}
                             </div>
                           </td>
-                        )}
-                      </tr>
-                    ))}
+                          <td className="mono tabular" style={{ fontSize: 12 }}>
+                            {emp.punchInTime || (hasIn ? emp.punchTime : null) || <span className="muted">Pending</span>}
+                          </td>
+                          <td className="mono tabular" style={{ fontSize: 12 }}>
+                            {emp.punchOutTime || <span className="muted">Pending</span>}
+                          </td>
+                          <td className="mono tabular" style={{ fontSize: 11.5 }}>
+                            {emp.distM != null ? (
+                              <span className="status-pill status-ok">{Math.round(emp.distM)}m</span>
+                            ) : (
+                              <span className="muted">--</span>
+                            )}
+                          </td>
+                          {canTakeAttendance && (
+                            <td className="text-right">
+                              <div className="row-gap-2" style={{ justifyContent: "flex-end", flexWrap: "wrap" }}>
+                                {!emp.faceEnrolled ? (
+                                  <button
+                                    type="button"
+                                    className="btn btn-secondary btn-sm"
+                                    onClick={() => onEnrollFace(emp.id)}
+                                  >
+                                    Enroll face first
+                                  </button>
+                                ) : (
+                                  <>
+                                    {!hasIn && (
+                                      <button
+                                        type="button"
+                                        className="btn btn-primary btn-sm"
+                                        onClick={() =>
+                                          setCameraModal({
+                                            open: true,
+                                            mode: "roster",
+                                            employeeCode: emp.id,
+                                            employeeName: emp.name,
+                                            punchType: "IN",
+                                          })
+                                        }
+                                      >
+                                        <Camera size={13} /> Punch In
+                                      </button>
+                                    )}
+                                    {hasIn && !hasOut && (
+                                      <>
+                                        <button
+                                          type="button"
+                                          className="btn btn-secondary btn-sm"
+                                          onClick={() =>
+                                            setCameraModal({
+                                              open: true,
+                                              mode: "roster",
+                                              employeeCode: emp.id,
+                                              employeeName: emp.name,
+                                              punchType: "OUT",
+                                            })
+                                          }
+                                        >
+                                          <Camera size={13} /> Punch Out
+                                        </button>
+                                        {canCrudEmployees && onForcePunchOut && (
+                                          <button
+                                            type="button"
+                                            className="btn btn-ghost btn-sm"
+                                            title="Admin override for missed punch-out"
+                                            onClick={() => setForceOutEmp(emp)}
+                                          >
+                                            <ClockCountdown size={13} /> Force Out
+                                          </button>
+                                        )}
+                                      </>
+                                    )}
+                                    {hasIn && hasOut && (
+                                      <span className="muted" style={{ fontSize: 12 }}>Completed</span>
+                                    )}
+                                  </>
+                                )}
+                              </div>
+                            </td>
+                          )}
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
@@ -272,7 +499,7 @@ export const SitesPage: React.FC<SitesPageProps> = ({
             <div className="row-between">
               <p className="section-sub">
                 {canCrudEmployees
-                  ? "Supervisors can add employees, edit wages, enroll faces, or mark an employee as left."
+                  ? "Supervisors can add employees (mandatory live face capture), edit wages, re-enroll faces, or mark an employee as left."
                   : "Read-only employee & wage directory."}
               </p>
               {canCrudEmployees && (
@@ -330,7 +557,6 @@ export const SitesPage: React.FC<SitesPageProps> = ({
           </div>
         )}
 
-        
         {tab === "leaves" && (
           <div className="stack-5">
             <div className="row-between">
@@ -433,6 +659,83 @@ export const SitesPage: React.FC<SitesPageProps> = ({
           </div>
         )}
       </div>
+
+      {/* Live AI Face Camera Modal (Kiosk Scan + Roster Check-In) */}
+      <FaceCameraModal
+        open={cameraModal.open}
+        mode={cameraModal.mode}
+        title={
+          cameraModal.mode === "kiosk"
+            ? `Face Kiosk — ${activeSite.name}`
+            : `Verify ${cameraModal.employeeName || "worker"} (${cameraModal.punchType})`
+        }
+        subtitle={
+          cameraModal.mode === "kiosk"
+            ? "Scan workers one by one. Camera stays open between punches."
+            : "Verify live face and site GPS to record attendance."
+        }
+        site={activeSite}
+        employeeCode={cameraModal.employeeCode}
+        employeeName={cameraModal.employeeName}
+        initialPunchType={cameraModal.punchType}
+        onClose={() => setCameraModal((prev) => ({ ...prev, open: false }))}
+        onCheckInSuccess={(res) => onFaceCheckInSuccess?.(res, activeSite.id)}
+      />
+
+      {/* Missed Punch-Out Admin Override Modal */}
+      {forceOutEmp && (
+        <div
+          className="modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Force Punch Out"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setForceOutEmp(null);
+          }}
+        >
+          <form className="modal-card stack-4" style={{ maxWidth: 420 }} onSubmit={handleSubmitForceOut}>
+            <div className="row-between">
+              <h3 className="section-title" style={{ fontSize: 16 }}>Force Punch Out — {forceOutEmp.name}</h3>
+              <button type="button" className="btn btn-ghost btn-sm" onClick={() => setForceOutEmp(null)}>
+                <X size={16} />
+              </button>
+            </div>
+            <p className="section-sub">Logged permanently to the audit trail for payroll accuracy.</p>
+            <div>
+              <label className="field-label">Exit time (today)</label>
+              <input
+                type="time"
+                className="field-input"
+                value={forceOutTime}
+                onChange={(e) => setForceOutTime(e.target.value)}
+                required
+              />
+            </div>
+            <div>
+              <label className="field-label">Reason (mandatory)</label>
+              <input
+                type="text"
+                className="field-input"
+                minLength={5}
+                placeholder="e.g. Supervisor missed end-of-shift scan"
+                value={forceOutReason}
+                onChange={(e) => setForceOutReason(e.target.value)}
+                required
+              />
+            </div>
+            <div className="row-between">
+              <button type="button" className="btn btn-ghost" onClick={() => setForceOutEmp(null)}>Cancel</button>
+              <button
+                type="submit"
+                className="btn btn-primary glass-interactive"
+                disabled={forceOutBusy || forceOutReason.trim().length < 5}
+              >
+                {forceOutBusy ? "Saving..." : "Record Punch Out"}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
     </div>
   );
 };

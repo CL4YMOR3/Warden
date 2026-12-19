@@ -39,3 +39,9 @@ services:
         sync: false
       - key: WEBAUTHN_ORIGIN
         sync: false
+      - key: BREVO_API_KEY
+        sync: false
+      - key: EMAIL_FROM
+        sync: false
+      - key: EMAIL_FROM_NAME
+        value: Warden

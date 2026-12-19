@@ -46,7 +46,7 @@ export const tokenStore = {
   },
 };
 
-async function fetchWithTimeout(url: string, init: RequestInit = {}, timeoutMs = 15000): Promise<Response> {
+async function fetchWithTimeout(url: string, init: RequestInit = {}, timeoutMs = 45000): Promise<Response> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
@@ -80,7 +80,7 @@ async function tryRefresh(): Promise<string | null> {
   }
 }
 
-export async function apiFetch<T>(path: string, init: RequestInit = {}, timeoutMs = 15000): Promise<T> {
+export async function apiFetch<T>(path: string, init: RequestInit = {}, timeoutMs = 45000): Promise<T> {
   const isFormData = init.body instanceof FormData;
   const makeRequest = (token: string | null) =>
     fetchWithTimeout(
@@ -119,8 +119,8 @@ export const wardenApi = {
       return false;
     }
   },
-  bootstrapStatus: () => apiFetch<{ needs_super_admin: boolean }>("/auth/bootstrap-status", {}, 8000),
-  signup: (body: { org_name: string; full_name: string; email: string; password: string; invite_token?: string }) =>
+  bootstrapStatus: () => apiFetch<{ needs_super_admin: boolean; email_verification_required?: boolean }>("/auth/bootstrap-status", {}, 8000),
+  signup: (body: { org_name: string; full_name: string; email: string; password: string; invite_token?: string; verification_code?: string }) =>
     apiFetch<{ access_token: string; user: unknown }>("/auth/signup", { method: "POST", body: JSON.stringify(body) }),
   login: (body: { email: string; password: string }) =>
     apiFetch<{ access_token: string; user: unknown }>("/auth/login", { method: "POST", body: JSON.stringify(body) }),
@@ -143,7 +143,7 @@ export const wardenApi = {
 
   // Sites & Attendance
   listSites: () => apiFetch<any[]>("/attendance/sites"),
-  createSite: (body: { name: string; code: string; latitude: number; longitude: number; radius_meters: number }) =>
+  createSite: (body: { name: string; code: string; latitude: number; longitude: number; radius_meters: number; geofence_enabled?: boolean }) =>
     apiFetch<any>("/attendance/sites", { method: "POST", body: JSON.stringify(body) }),
   listAttendance: (startDate: string, endDate: string) =>
     apiFetch<any[]>(
@@ -264,4 +264,51 @@ export const wardenApi = {
   listAuditLogs: () => apiFetch<any[]>("/rbac/audit-logs"),
   updateBranding: (body: Record<string, unknown>) =>
     apiFetch<any>("/config/branding", { method: "PUT", body: JSON.stringify(body) }),
+  updateSite: (
+    siteId: string,
+    body: { name?: string; latitude?: number; longitude?: number; radius_meters?: number; geofence_enabled?: boolean }
+  ) => apiFetch<any>(`/attendance/sites/${siteId}`, { method: "PATCH", body: JSON.stringify(body) }),
+  faceCheckIn: (body: {
+    embedding: number[];
+    liveness_verified: boolean;
+    liveness_score?: number;
+    employee_code?: string;
+    site_id?: string;
+    latitude?: number;
+    longitude?: number;
+    punch_type?: "IN" | "OUT" | "AUTO";
+    device_name?: string;
+  }) => apiFetch<any>("/attendance/face/checkin", { method: "POST", body: JSON.stringify(body) }),
+  forcePunchOut: (body: {
+    employee_id: string;
+    attendance_date: string;
+    punch_out_time: string;
+    reason: string;
+  }) => apiFetch<any>("/attendance/force-punch-out", { method: "POST", body: JSON.stringify(body) }),
+  forgotPassword: (email: string) =>
+    apiFetch<{ status: string; message: string }>("/auth/forgot-password", {
+      method: "POST",
+      body: JSON.stringify({ email }),
+    }),
+  sendVerificationCode: (email: string, purpose: "SIGNUP" | "PASSWORD_RESET" = "SIGNUP") =>
+    apiFetch<{ status: string; email_sent: boolean; expires_in_minutes: number; message: string }>(
+      "/auth/send-verification-code",
+      {
+        method: "POST",
+        body: JSON.stringify({ email, purpose }),
+      }
+    ),
+  resetPassword: (body: { token?: string; email?: string; code?: string; new_password: string }) =>
+    apiFetch<{ status: string; message: string }>("/auth/reset-password", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  resendInvite: (inviteId: string) =>
+    apiFetch<{ email_sent: boolean; email: string; url: string }>(`/rbac/invites/${inviteId}/resend`, {
+      method: "POST",
+    }),
+  adminResetUserPassword: (userId: string) =>
+    apiFetch<{ email_sent: boolean; reset_url: string; expires_at: string }>(`/rbac/users/${userId}/reset-password`, {
+      method: "POST",
+    }),
 };

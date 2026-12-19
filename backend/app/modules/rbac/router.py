@@ -1,3 +1,4 @@
+import hashlib
 from datetime import datetime, timedelta, timezone
 import secrets
 from uuid import UUID
@@ -9,13 +10,18 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.audit import record_audit
 from app.core.config import settings
 from app.core.db import get_db
+from app.core.email import is_email_configured, render_code_email, render_invite_email, send_transactional_email
 from app.core.rate_limit import SlidingWindowRateLimiter
 from app.core.rbac import AuthContext, build_auth_context, get_current_auth, require_permission
 from app.core.security import create_token, decode_token, hash_password, verify_password
 from app.modules.branding.models import ClientBranding
-from app.modules.rbac.models import AuditLog, Invite, Permission, Role, User, UserScope
+from app.modules.rbac.models import AuditLog, EmailVerificationCode, Invite, PasswordResetToken, Permission, Role, User, UserScope
 from app.modules.rbac.schemas import (
+    AdminResetPasswordOut,
     AuditLogOut,
+    ForgotPasswordRequest,
+    ResetPasswordRequest,
+    SendVerificationCodeRequest,
     InviteCreateRequest,
     InviteOut,
     InvitePreviewOut,
@@ -97,11 +103,144 @@ def _serialize_invite(inv: Invite, role_name: str) -> InviteOut:
     )
 
 
+
+def _hash_otp(email: str, purpose: str, code: str) -> str:
+    raw = f"{email.strip().lower()}:{purpose.upper()}:{code.strip()}:{settings.JWT_SECRET_KEY}"
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+async def _issue_verification_code(
+    db: AsyncSession, email: str, purpose: str, expires_minutes: int = 15
+) -> tuple[str, datetime]:
+    normalized = email.strip().lower()
+    now = datetime.now(timezone.utc)
+    prior = (
+        await db.execute(
+            select(EmailVerificationCode).where(
+                EmailVerificationCode.email == normalized,
+                EmailVerificationCode.purpose == purpose,
+                EmailVerificationCode.used_at.is_(None),
+            )
+        )
+    ).scalars().all()
+    for rec in prior:
+        rec.used_at = now
+    code = f"{secrets.randbelow(1_000_000):06d}"
+    expires_at = now + timedelta(minutes=expires_minutes)
+    db.add(
+        EmailVerificationCode(
+            email=normalized,
+            purpose=purpose,
+            code_hash=_hash_otp(normalized, purpose, code),
+            expires_at=expires_at,
+        )
+    )
+    return code, expires_at
+
+
+async def _verify_and_consume_otp(
+    db: AsyncSession, email: str, purpose: str, code: str
+) -> None:
+    normalized = email.strip().lower()
+    now = datetime.now(timezone.utc)
+    rec = (
+        await db.execute(
+            select(EmailVerificationCode)
+            .where(
+                EmailVerificationCode.email == normalized,
+                EmailVerificationCode.purpose == purpose,
+                EmailVerificationCode.used_at.is_(None),
+            )
+            .order_by(EmailVerificationCode.created_at.desc())
+        )
+    ).scalars().first()
+    if not rec:
+        raise HTTPException(status_code=400, detail="No active verification code found. Request a new code.")
+    exp = rec.expires_at
+    if exp.tzinfo is None:
+        exp = exp.replace(tzinfo=timezone.utc)
+    if exp < now:
+        rec.used_at = now
+        await db.commit()
+        raise HTTPException(status_code=400, detail="Verification code expired. Request a new code.")
+    if rec.attempts >= 5:
+        rec.used_at = now
+        await db.commit()
+        raise HTTPException(status_code=400, detail="Too many incorrect code attempts. Request a new code.")
+    expected = _hash_otp(normalized, purpose, code)
+    if not secrets.compare_digest(rec.code_hash, expected):
+        rec.attempts += 1
+        await db.commit()
+        raise HTTPException(status_code=400, detail="Invalid 6-digit verification code.")
+    rec.used_at = now
+
+
 @router.get("/auth/bootstrap-status")
 async def bootstrap_status(db: AsyncSession = Depends(get_db)):
     """Indicates whether the first Super Admin account still needs to be created."""
     user_count = (await db.execute(select(func.count(User.id)))).scalar_one()
-    return {"needs_super_admin": user_count == 0}
+    return {
+        "needs_super_admin": user_count == 0,
+        "email_verification_required": is_email_configured(),
+    }
+
+
+@router.post("/auth/send-verification-code")
+async def send_verification_code(
+    payload: SendVerificationCodeRequest,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+):
+    client_ip = request.client.host if request.client else "unknown"
+    normalized_email = payload.email.lower()
+    if not await _login_limiter.allow_shared(db, f"otp:{client_ip}:{normalized_email}:{payload.purpose}"):
+        raise HTTPException(status_code=429, detail="Too many verification code requests. Try again in a minute.")
+
+    if payload.purpose == "SIGNUP":
+        existing = (await db.execute(select(User).where(User.email == normalized_email))).scalar_one_or_none()
+        if existing:
+            raise HTTPException(status_code=409, detail="Email already registered")
+    else:
+        user = (
+            await db.execute(select(User).where(User.email == normalized_email, User.is_active.is_(True)))
+        ).scalar_one_or_none()
+        if not user:
+            return {
+                "status": "ok",
+                "email_sent": False,
+                "expires_in_minutes": 15,
+                "message": "If an account exists for that email, a 6-digit verification code has been sent.",
+            }
+
+    code, _ = await _issue_verification_code(db, normalized_email, payload.purpose, expires_minutes=15)
+    await db.commit()
+
+    subject = (
+        f"Your {settings.APP_NAME} verification code: {code}"
+        if payload.purpose == "SIGNUP"
+        else f"Your {settings.APP_NAME} password reset code: {code}"
+    )
+    intro = (
+        "Enter this 6-digit verification code in Warden to verify your email address and complete signup."
+        if payload.purpose == "SIGNUP"
+        else "Enter this 6-digit verification code in Warden to reset your password."
+    )
+    email_sent = await send_transactional_email(
+        to_email=normalized_email,
+        to_name=normalized_email,
+        subject=subject,
+        html_content=render_code_email(title=subject, intro=intro, code=code, expires_minutes=15),
+    )
+    return {
+        "status": "ok",
+        "email_sent": email_sent,
+        "expires_in_minutes": 15,
+        "message": (
+            "6-digit verification code sent to your email."
+            if email_sent
+            else "Verification code generated (email delivery is not configured on this server)."
+        ),
+    }
 
 
 @router.post("/auth/signup", response_model=TokenResponse, status_code=status.HTTP_201_CREATED)
@@ -130,6 +269,13 @@ async def signup(
     org_name = payload.org_name
 
     if is_first_user:
+        if is_email_configured() or payload.verification_code:
+            if not payload.verification_code:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Please enter the 6-digit verification code sent to your email.",
+                )
+            await _verify_and_consume_otp(db, normalized_email, "SIGNUP", payload.verification_code)
         super_role = (await db.execute(select(Role).where(Role.name == "SuperAdmin"))).scalar_one_or_none()
         if not super_role:
             super_role = Role(
@@ -589,7 +735,64 @@ async def create_invite(
     )
     await db.commit()
     await db.refresh(inv)
-    return _serialize_invite(inv, role.name)
+    out = _serialize_invite(inv, role.name)
+    branding = (await db.execute(select(ClientBranding).where(ClientBranding.tenant_key == "default"))).scalar_one_or_none()
+    org_display = branding.org_name if branding and branding.org_name else settings.APP_NAME
+    email_sent = await send_transactional_email(
+        to_email=inv.email,
+        to_name=inv.email,
+        subject=f"You're invited to join {org_display} on Warden",
+        html_content=render_invite_email(
+            org_name=org_display,
+            role_name=role.name,
+            team_name=inv.team_name,
+            invite_url=out.url,
+            expires_days=payload.expires_in_days,
+        ),
+    )
+    out.email_sent = email_sent
+    return out
+
+
+@router.post("/rbac/invites/{invite_id}/resend")
+async def resend_invite_email(
+    invite_id: UUID,
+    request: Request,
+    auth: AuthContext = Depends(require_permission("rbac:manage")),
+    db: AsyncSession = Depends(get_db),
+):
+    inv = (await db.execute(select(Invite).where(Invite.id == invite_id))).scalar_one_or_none()
+    if not inv:
+        raise HTTPException(status_code=404, detail="Invite not found")
+    if inv.status != "PENDING":
+        raise HTTPException(status_code=400, detail="Only pending invites can be emailed again.")
+    role = (await db.execute(select(Role).where(Role.id == inv.role_id))).scalar_one_or_none()
+    role_name = role.name if role else "Member"
+    out = _serialize_invite(inv, role_name)
+    branding = (await db.execute(select(ClientBranding).where(ClientBranding.tenant_key == "default"))).scalar_one_or_none()
+    org_display = branding.org_name if branding and branding.org_name else settings.APP_NAME
+    email_sent = await send_transactional_email(
+        to_email=inv.email,
+        to_name=inv.email,
+        subject=f"Reminder: You're invited to join {org_display} on Warden",
+        html_content=render_invite_email(
+            org_name=org_display,
+            role_name=role_name,
+            team_name=inv.team_name,
+            invite_url=out.url,
+        ),
+    )
+    await record_audit(
+        db,
+        actor_user_id=auth.user.id,
+        action="rbac.invite.resend",
+        entity_type="invite",
+        entity_id=str(inv.id),
+        details={"email": inv.email, "email_sent": email_sent},
+        ip_address=request.client.host if request.client else "",
+    )
+    await db.commit()
+    return {"email_sent": email_sent, "email": inv.email, "url": out.url}
 
 
 @router.get("/rbac/invites", response_model=list[InviteOut])
@@ -636,3 +839,145 @@ async def list_audit_logs(
 ):
     stmt = select(AuditLog).order_by(AuditLog.created_at.desc()).limit(min(limit, 500))
     return list((await db.execute(stmt)).scalars().all())
+
+
+def _reset_url_for(token: str) -> str:
+    base = (settings.PUBLIC_APP_URL or "").rstrip("/")
+    return f"{base}/reset-password/{token}" if base else f"/reset-password/{token}"
+
+
+@router.post("/auth/forgot-password")
+async def forgot_password(
+    payload: ForgotPasswordRequest,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+):
+    client_ip = request.client.host if request.client else "unknown"
+    if not await _login_limiter.allow_shared(db, f"forgot:{client_ip}:{payload.email.lower()}"):
+        raise HTTPException(status_code=429, detail="Too many reset requests. Try again in a minute.")
+    user = (
+        await db.execute(select(User).where(User.email == payload.email.lower(), User.is_active.is_(True)))
+    ).scalar_one_or_none()
+    if user:
+        token = secrets.token_urlsafe(24)
+        expires_at = datetime.now(timezone.utc) + timedelta(minutes=30)
+        db.add(PasswordResetToken(token=token, user_id=user.id, expires_at=expires_at))
+        code, _ = await _issue_verification_code(db, user.email, "PASSWORD_RESET", expires_minutes=15)
+        await record_audit(
+            db,
+            actor_user_id=user.id,
+            action="auth.password_reset.requested",
+            entity_type="user",
+            entity_id=str(user.id),
+            details={"email": user.email},
+            ip_address=client_ip,
+        )
+        await db.commit()
+        reset_url = _reset_url_for(token)
+        await send_transactional_email(
+            to_email=user.email,
+            to_name=user.full_name,
+            subject=f"Your {settings.APP_NAME} password reset code: {code}",
+            html_content=render_code_email(
+                title=f"Reset your {settings.APP_NAME} password",
+                intro=f"Hi {user.full_name}, enter this 6-digit verification code in Warden or click the button below to set a new password.",
+                code=code,
+                cta_label="Reset password",
+                cta_url=reset_url,
+                expires_minutes=15,
+            ),
+        )
+    return {"status": "ok", "message": "If an account exists for that email, a 6-digit verification code has been sent."}
+
+
+@router.post("/auth/reset-password")
+async def reset_password(
+    payload: ResetPasswordRequest,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+):
+    now = datetime.now(timezone.utc)
+    user: User | None = None
+    if payload.email and payload.code:
+        await _verify_and_consume_otp(db, payload.email, "PASSWORD_RESET", payload.code)
+        user = (
+            await db.execute(select(User).where(User.email == payload.email.lower(), User.is_active.is_(True)))
+        ).scalar_one_or_none()
+        if not user:
+            raise HTTPException(status_code=404, detail="User not found")
+    elif payload.token:
+        rec = (
+            await db.execute(
+                select(PasswordResetToken).where(
+                    PasswordResetToken.token == payload.token,
+                    PasswordResetToken.used_at.is_(None),
+                )
+            )
+        ).scalar_one_or_none()
+        exp = rec.expires_at if rec else None
+        if exp and exp.tzinfo is None:
+            exp = exp.replace(tzinfo=timezone.utc)
+        if not rec or not exp or exp < now:
+            raise HTTPException(status_code=400, detail="Invalid or expired password reset link.")
+        user = (await db.execute(select(User).where(User.id == rec.user_id))).scalar_one_or_none()
+        if not user:
+            raise HTTPException(status_code=404, detail="User not found")
+        rec.used_at = now
+    else:
+        raise HTTPException(status_code=400, detail="Provide either a 6-digit verification code or a reset token.")
+
+    user.password_hash = hash_password(payload.new_password)
+    await record_audit(
+        db,
+        actor_user_id=user.id,
+        action="auth.password_reset.completed",
+        entity_type="user",
+        entity_id=str(user.id),
+        details={"email": user.email},
+        ip_address=request.client.host if request.client else "",
+    )
+    await db.commit()
+    return {"status": "ok", "message": "Password updated. You can sign in now."}
+
+
+@router.post("/rbac/users/{user_id}/reset-password", response_model=AdminResetPasswordOut)
+async def admin_reset_user_password(
+    user_id: UUID,
+    request: Request,
+    auth: AuthContext = Depends(require_permission("rbac:manage")),
+    db: AsyncSession = Depends(get_db),
+):
+    user = (await db.execute(select(User).where(User.id == user_id))).scalar_one_or_none()
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+
+    token = secrets.token_urlsafe(24)
+    expires_at = datetime.now(timezone.utc) + timedelta(minutes=30)
+    db.add(PasswordResetToken(token=token, user_id=user.id, expires_at=expires_at))
+    code, _ = await _issue_verification_code(db, user.email, "PASSWORD_RESET", expires_minutes=15)
+    await record_audit(
+        db,
+        actor_user_id=auth.user.id,
+        action="rbac.user.reset_password",
+        entity_type="user",
+        entity_id=str(user.id),
+        details={"email": user.email},
+        ip_address=request.client.host if request.client else "",
+    )
+    await db.commit()
+
+    reset_url = _reset_url_for(token)
+    email_sent = await send_transactional_email(
+        to_email=user.email,
+        to_name=user.full_name,
+        subject=f"Your {settings.APP_NAME} password reset code: {code}",
+        html_content=render_code_email(
+            title=f"Reset your {settings.APP_NAME} password",
+            intro=f"Hi {user.full_name}, an administrator initiated a password reset for your account. Enter this 6-digit code or click the button below.",
+            code=code,
+            cta_label="Reset password",
+            cta_url=reset_url,
+            expires_minutes=15,
+        ),
+    )
+    return AdminResetPasswordOut(email_sent=email_sent, reset_url=reset_url, expires_at=expires_at)

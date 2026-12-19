@@ -34,6 +34,7 @@ from app.modules.attendance.schemas import (
     FaceCheckInOut,
     FaceCheckInRequest,
     FaceEnrollIn,
+    ForcePunchOutRequest,
     ImportResultOut,
     OfflineSyncOut,
     OfflineSyncRequest,
@@ -42,6 +43,7 @@ from app.modules.attendance.schemas import (
     WebAuthnRegisterIn,
     WorkSiteCreate,
     WorkSiteOut,
+    WorkSiteUpdate,
 )
 from app.modules.shifts.models import Employee, ShiftAssignment, ShiftType
 
@@ -54,31 +56,64 @@ def _b64url_decode(val: str) -> bytes:
 
 
 async def _validate_geofence(
-    db: AsyncSession, latitude: float | None, longitude: float | None, department_id: UUID | None = None
+    db: AsyncSession,
+    latitude: float | None,
+    longitude: float | None,
+    department_id: UUID | None = None,
+    site_id: UUID | None = None,
 ) -> tuple[UUID | None, str | None, float | None]:
     if not settings.ENFORCE_GEOFENCE:
-        return None, None, None
+        return site_id, None, None
 
-    stmt = select(WorkSite).where(WorkSite.is_active.is_(True))
-    if department_id is not None:
-        stmt = stmt.where(or_(WorkSite.department_id == department_id, WorkSite.department_id.is_(None)))
-    sites = list((await db.execute(stmt)).scalars().all())
+    sites: list[WorkSite] = []
+    if site_id is not None:
+        target = (
+            await db.execute(select(WorkSite).where(WorkSite.id == site_id, WorkSite.is_active.is_(True)))
+        ).scalar_one_or_none()
+        if target:
+            sites = [target]
+    if not sites:
+        stmt = select(WorkSite).where(WorkSite.is_active.is_(True))
+        if department_id is not None:
+            stmt = stmt.where(or_(WorkSite.department_id == department_id, WorkSite.department_id.is_(None)))
+        sites = list((await db.execute(stmt)).scalars().all())
     if not sites:
         return None, None, None
 
-    allowed, site_id, site_name, dist_m = check_geofence(
+    if len(sites) == 1 and not sites[0].geofence_enabled:
+        s = sites[0]
+        dist_m = None
+        if latitude is not None and longitude is not None:
+            _, _, _, dist_m = check_geofence(
+                latitude, longitude, [(str(s.id), s.name, s.latitude, s.longitude, s.radius_meters)]
+            )
+        return s.id, s.name, dist_m
+
+    enforced_sites = [s for s in sites if s.geofence_enabled]
+    if not enforced_sites:
+        s = sites[0]
+        return s.id, s.name, None
+
+    if latitude is None or longitude is None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"GPS coordinates required for site geofence ({enforced_sites[0].name})",
+        )
+
+    allowed, matched_site_id, site_name, dist_m = check_geofence(
         latitude,
         longitude,
-        [(str(s.id), s.name, s.latitude, s.longitude, s.radius_meters) for s in sites],
+        [(str(s.id), s.name, s.latitude, s.longitude, s.radius_meters) for s in enforced_sites],
     )
     if not allowed:
+        nearest = next((s for s in enforced_sites if s.name == site_name), enforced_sites[0])
         detail = (
-            f"Outside allowed geofence (nearest site: {site_name}, {dist_m}m away)"
+            f"Outside site geofence ({site_name}): {round(dist_m)}m away, allowed {round(nearest.radius_meters)}m"
             if dist_m is not None
             else f"GPS coordinates required for site geofence ({site_name})"
         )
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=detail)
-    return UUID(site_id) if site_id else None, site_name, dist_m
+    return UUID(matched_site_id) if matched_site_id else None, site_name, dist_m
 
 
 @router.post("/sites", response_model=WorkSiteOut, status_code=status.HTTP_201_CREATED)
@@ -117,6 +152,34 @@ async def list_work_sites(
     if allowed is not None:
         stmt = stmt.where(WorkSite.id.in_(allowed))
     return list((await db.execute(stmt)).scalars().all())
+
+@router.patch("/sites/{site_id}", response_model=WorkSiteOut)
+async def update_work_site(
+    site_id: UUID,
+    payload: WorkSiteUpdate,
+    request: Request,
+    auth: AuthContext = Depends(require_permission("attendance:write")),
+    db: AsyncSession = Depends(get_db),
+):
+    site = (await db.execute(select(WorkSite).where(WorkSite.id == site_id))).scalar_one_or_none()
+    if not site:
+        raise HTTPException(status_code=404, detail="Work site not found")
+    assert_site_access(auth, site.id)
+    updates = payload.model_dump(exclude_unset=True)
+    for k, v in updates.items():
+        setattr(site, k, v)
+    await record_audit(
+        db,
+        actor_user_id=auth.user.id,
+        action="attendance.site.update",
+        entity_type="work_site",
+        entity_id=str(site.id),
+        details=updates,
+        ip_address=request.client.host if request.client else "",
+    )
+    await db.commit()
+    await db.refresh(site)
+    return site
 
 
 @router.post("/face/enroll")
@@ -162,6 +225,10 @@ async def enroll_face(
     return {"status": "enrolled", "employee_code": emp.employee_code}
 
 
+def _ensure_utc(dt: datetime) -> datetime:
+    return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
+
+
 @router.post("/face/checkin", response_model=FaceCheckInOut)
 async def face_checkin(
     payload: FaceCheckInRequest,
@@ -176,9 +243,14 @@ async def face_checkin(
         .join(EmployeeFaceProfile, EmployeeFaceProfile.employee_id == Employee.id)
         .where(Employee.is_active.is_(True))
     )
-    allowed = auth.allowed_scope_ids("department")
-    if allowed is not None:
-        stmt = stmt.where(Employee.department_id.in_(allowed))
+    allowed_depts = auth.allowed_scope_ids("department")
+    if allowed_depts is not None:
+        stmt = stmt.where(Employee.department_id.in_(allowed_depts))
+    allowed_sites = auth.allowed_site_ids()
+    if allowed_sites is not None:
+        stmt = stmt.where(Employee.site_id.in_(allowed_sites))
+    if payload.site_id is not None:
+        stmt = stmt.where(Employee.site_id == payload.site_id)
     if payload.employee_code:
         stmt = stmt.where(Employee.employee_code == payload.employee_code)
 
@@ -195,16 +267,66 @@ async def face_checkin(
         )
 
     matched_emp = emp_map[matched_code]
+    target_site_id = payload.site_id or matched_emp.site_id
     site_id, site_name, geo_dist = await _validate_geofence(
-        db, payload.latitude, payload.longitude, matched_emp.department_id
+        db,
+        payload.latitude,
+        payload.longitude,
+        matched_emp.department_id,
+        site_id=target_site_id,
     )
 
     now = datetime.now(timezone.utc)
+    local_today = now.astimezone(ZoneInfo(settings.DEFAULT_TIMEZONE)).date()
+
+    rec = (
+        await db.execute(
+            select(AttendanceRecord).where(
+                AttendanceRecord.employee_id == matched_emp.id,
+                AttendanceRecord.work_date == local_today,
+            )
+        )
+    ).scalar_one_or_none()
+
+    requested = payload.punch_type
+    if requested == "AUTO":
+        actual_punch = "OUT" if (rec and rec.first_in is not None and rec.last_out is None) else "IN"
+    else:
+        actual_punch = requested
+
+    if actual_punch == "IN":
+        if rec and rec.first_in is not None:
+            raise HTTPException(status_code=400, detail=f"{matched_emp.full_name} is already punched in today")
+        if rec:
+            rec.first_in = now
+            rec.status = "CHECKED_IN"
+        else:
+            rec = AttendanceRecord(
+                employee_id=matched_emp.id,
+                work_date=local_today,
+                first_in=now,
+                last_out=None,
+                worked_minutes=0,
+                overtime_minutes=0,
+                status="CHECKED_IN",
+            )
+            db.add(rec)
+    else:
+        if not rec or rec.first_in is None:
+            raise HTTPException(status_code=400, detail=f"{matched_emp.full_name} must punch in before punching out")
+        if rec.last_out is not None:
+            raise HTTPException(status_code=400, detail=f"{matched_emp.full_name} is already punched out today")
+        rec.last_out = now
+        worked = max(1, int((_ensure_utc(now) - _ensure_utc(rec.first_in)).total_seconds() // 60))
+        rec.worked_minutes = worked
+        rec.overtime_minutes = max(0, worked - 480)
+        rec.status = "PRESENT"
+
     db.add(
         RawPunch(
             employee_code=matched_code,
             punched_at=now,
-            source_device=payload.device_name[:80],
+            source_device=f"{payload.device_name[:60]}:{actual_punch}",
             latitude=payload.latitude,
             longitude=payload.longitude,
             site_id=site_id,
@@ -212,6 +334,7 @@ async def face_checkin(
         )
     )
     await db.commit()
+    await db.refresh(rec)
     return FaceCheckInOut(
         matched=True,
         employee_code=matched_code,
@@ -221,6 +344,10 @@ async def face_checkin(
         punched_at=now,
         site_name=site_name,
         geofence_distance_m=geo_dist,
+        punch_type=actual_punch,
+        first_in=rec.first_in,
+        last_out=rec.last_out,
+        worked_minutes=rec.worked_minutes,
     )
 
 
@@ -590,7 +717,74 @@ async def list_attendance(
     allowed_sites = auth.allowed_site_ids()
     if allowed_sites is not None:
         stmt = stmt.where(Employee.site_id.in_(allowed_sites))
-    return list((await db.execute(stmt)).scalars().all())
+    today_local = datetime.now(ZoneInfo(settings.DEFAULT_TIMEZONE)).date()
+    records = list((await db.execute(stmt)).scalars().all())
+    out: list[AttendanceOut] = []
+    for r in records:
+        item = AttendanceOut.model_validate(r)
+        item.missed_punch_out = bool(r.work_date < today_local and r.first_in is not None and r.last_out is None)
+        out.append(item)
+    return out
+
+
+@router.post("/force-punch-out", response_model=AttendanceOut)
+async def force_punch_out(
+    payload: ForcePunchOutRequest,
+    request: Request,
+    auth: AuthContext = Depends(require_permission("attendance:write")),
+    db: AsyncSession = Depends(get_db),
+):
+    emp = (await db.execute(select(Employee).where(Employee.id == payload.employee_id))).scalar_one_or_none()
+    if not emp:
+        raise HTTPException(status_code=404, detail="Employee not found")
+    assert_scope_access(auth, "department", emp.department_id)
+    assert_site_access(auth, emp.site_id)
+
+    rec = (
+        await db.execute(
+            select(AttendanceRecord).where(
+                AttendanceRecord.employee_id == payload.employee_id,
+                AttendanceRecord.work_date == payload.attendance_date,
+            )
+        )
+    ).scalar_one_or_none()
+    if not rec:
+        raise HTTPException(status_code=404, detail="No punch-in record found for this employee on that date")
+
+    out_dt = _ensure_utc(payload.punch_out_time)
+    if rec.first_in is not None:
+        in_dt = _ensure_utc(rec.first_in)
+        if out_dt < in_dt:
+            raise HTTPException(status_code=400, detail="Punch-out time cannot be earlier than punch-in time")
+        worked = max(1, int((out_dt - in_dt).total_seconds() // 60))
+    else:
+        worked = rec.worked_minutes or 480
+
+    rec.last_out = out_dt
+    rec.worked_minutes = worked
+    rec.overtime_minutes = max(0, worked - 480)
+    rec.status = "PRESENT"
+
+    await record_audit(
+        db,
+        actor_user_id=auth.user.id,
+        action="attendance.force_punch_out",
+        entity_type="attendance_record",
+        entity_id=str(rec.id),
+        details={
+            "employee_code": emp.employee_code,
+            "work_date": payload.attendance_date.isoformat(),
+            "punch_out_time": out_dt.isoformat(),
+            "reason": payload.reason.strip(),
+            "worked_minutes": worked,
+        },
+        ip_address=request.client.host if request.client else "",
+    )
+    await db.commit()
+    await db.refresh(rec)
+    res = AttendanceOut.model_validate(rec)
+    res.missed_punch_out = False
+    return res
 
 
 @router.post("/manual", response_model=AttendanceOut)

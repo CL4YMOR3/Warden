@@ -21,23 +21,28 @@ interface Props {
   needsSuperAdmin: boolean;
   initialMode?: "login" | "signup" | "invite";
   inviteToken?: string;
+  resetToken?: string;
+  emailVerificationRequired?: boolean;
   onAuthenticated: (user: LiveAuthUser) => void;
   onRetryConnection?: () => void;
 }
 
-type AuthMode = "signup" | "invite" | "login";
+type AuthMode = "signup" | "invite" | "login" | "forgot" | "reset";
 
 export const AuthGate: React.FC<Props> = ({
   apiConnected,
   needsSuperAdmin,
   initialMode,
   inviteToken,
+  resetToken,
+  emailVerificationRequired = false,
   onAuthenticated,
   onRetryConnection,
 }) => {
   const allowSuperAdminSignup = needsSuperAdmin;
 
   const resolveInitialMode = (): AuthMode => {
+    if (resetToken) return "reset";
     if (inviteToken) return "invite";
     if (initialMode === "invite") return "invite";
     if (initialMode === "signup" && allowSuperAdminSignup) return "signup";
@@ -54,7 +59,11 @@ export const AuthGate: React.FC<Props> = ({
   const [token, setToken] = useState(inviteToken || "");
   const [inviteInfo, setInviteInfo] = useState<{ role_name: string; team_name: string; org_name: string } | null>(null);
   const [inviteError, setInviteError] = useState("");
+  const [verificationCode, setVerificationCode] = useState("");
+  const [codeSent, setCodeSent] = useState(false);
+  const [sendingCode, setSendingCode] = useState(false);
   const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
@@ -70,6 +79,7 @@ export const AuthGate: React.FC<Props> = ({
   const nameId = `${idPrefix}-name`;
   const emailId = `${idPrefix}-email`;
   const tokenId = `${idPrefix}-token`;
+  const codeId = `${idPrefix}-code`;
   const passwordId = `${idPrefix}-password`;
 
   const modeOptions: { value: AuthMode; label: string }[] = allowSuperAdminSignup
@@ -116,16 +126,88 @@ export const AuthGate: React.FC<Props> = ({
     };
   }, [apiConnected, token, mode]);
 
+  const handleSendCode = async (purpose: "SIGNUP" | "PASSWORD_RESET") => {
+    const cleanEmail = email.trim();
+    if (!cleanEmail || !cleanEmail.includes("@")) {
+      setError("Enter a valid work email first.");
+      return;
+    }
+    if (!apiConnected) {
+      setError("Server is waking up. Wait a few seconds and click Retry.");
+      return;
+    }
+    setError("");
+    setNotice("");
+    setSendingCode(true);
+    try {
+      const res = await wardenApi.sendVerificationCode(cleanEmail, purpose);
+      setCodeSent(true);
+      setNotice(res.message || "6-digit verification code sent to your email.");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to send verification code");
+    } finally {
+      setSendingCode(false);
+    }
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError("");
+    setNotice("");
+    if (!apiConnected) {
+      setError("Server is waking up. Wait a few seconds and click Retry, then submit again.");
+      return;
+    }
+
+    if (mode === "forgot") {
+      setBusy(true);
+      try {
+        const res = await wardenApi.forgotPassword(email.trim());
+        setNotice(res.message || "If an account exists, a 6-digit verification code has been emailed.");
+        setVerificationCode("");
+        setMode("reset");
+      } catch (err) {
+        setError(err instanceof Error ? err.message : "Could not send password reset code");
+      } finally {
+        setBusy(false);
+      }
+      return;
+    }
+
     if (password.length < 8) {
       setError("Password must be at least 8 characters");
       return;
     }
-    if (!apiConnected) {
-      setError("Server is waking up. Wait a few seconds and click Retry, then submit again.");
+
+    if (mode === "reset") {
+      if (!resetToken && !/^\d{6}$/.test(verificationCode.trim())) {
+        setError("Enter the 6-digit verification code sent to your email.");
+        return;
+      }
+      setBusy(true);
+      try {
+        const res = await wardenApi.resetPassword(
+          resetToken
+            ? { token: resetToken, new_password: password }
+            : { email: email.trim(), code: verificationCode.trim(), new_password: password }
+        );
+        setPassword("");
+        setVerificationCode("");
+        setNotice(res.message || "Password updated. You can sign in now.");
+        setMode("login");
+      } catch (err) {
+        setError(err instanceof Error ? err.message : "Password reset failed");
+      } finally {
+        setBusy(false);
+      }
       return;
+    }
+
+    if (mode === "signup" && (emailVerificationRequired || codeSent)) {
+      if (!/^\d{6}$/.test(verificationCode.trim())) {
+        setError("Click 'Send code' and enter the 6-digit verification code from your email.");
+        return;
+      }
     }
 
     setBusy(true);
@@ -137,6 +219,8 @@ export const AuthGate: React.FC<Props> = ({
           email: email.trim(),
           password,
           invite_token: mode === "invite" ? token.trim() : undefined,
+          verification_code:
+            mode === "signup" && verificationCode.trim() ? verificationCode.trim() : undefined,
         });
         tokenStore.setAccess(res.access_token);
         onAuthenticated(res.user as LiveAuthUser);
@@ -193,14 +277,22 @@ export const AuthGate: React.FC<Props> = ({
                   ? "Set up your organization"
                   : mode === "invite"
                     ? "Join via invite link"
-                    : "Sign in to Warden"}
+                    : mode === "forgot"
+                      ? "Reset your password"
+                      : mode === "reset"
+                        ? "Verify code & set password"
+                        : "Sign in to Warden"}
               </h1>
               <p className="auth-subtitle">
                 {mode === "signup"
                   ? "First signup creates the Super Admin account for this deployment"
                   : mode === "invite"
                     ? "Use the signed invite link from your Super Admin"
-                    : "Invite-only organization workspace"}
+                    : mode === "forgot"
+                      ? "We'll email a 6-digit verification code to reset your password"
+                      : mode === "reset"
+                        ? (resetToken ? "Choose a strong new password for your account" : "Enter the 6-digit code from your email and choose a new password")
+                        : "Invite-only organization workspace"}
               </p>
             </div>
           </div>
@@ -241,6 +333,12 @@ export const AuthGate: React.FC<Props> = ({
             </div>
           )}
 
+          {notice && (
+            <div className="auth-invite-banner" role="status" style={{ marginBottom: 14 }}>
+              {notice}
+            </div>
+          )}
+
           {inviteError && mode === "invite" && (
             <div className="auth-alert" role="alert" style={{ marginBottom: 14 }}>
               {inviteError}
@@ -267,7 +365,7 @@ export const AuthGate: React.FC<Props> = ({
               </div>
             )}
 
-            {mode !== "login" && (
+            {(mode === "signup" || mode === "invite") && (
               <div>
                 <label className="field-label" htmlFor={nameId}>
                   Full name
@@ -287,10 +385,24 @@ export const AuthGate: React.FC<Props> = ({
               </div>
             )}
 
+            {(mode !== "reset" || !resetToken) && (
             <div>
-              <label className="field-label" htmlFor={emailId}>
-                Work email
-              </label>
+              <div className="row-between">
+                <label className="field-label" htmlFor={emailId}>
+                  Work email
+                </label>
+                {mode === "signup" && (
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    style={{ padding: "2px 6px", fontSize: 12 }}
+                    disabled={sendingCode || !email.trim()}
+                    onClick={() => void handleSendCode("SIGNUP")}
+                  >
+                    {sendingCode ? "Sending..." : codeSent ? "Resend code" : "Send 6-digit code"}
+                  </button>
+                )}
+              </div>
               <input
                 id={emailId}
                 className="field-input"
@@ -305,6 +417,43 @@ export const AuthGate: React.FC<Props> = ({
                 required
               />
             </div>
+            )}
+
+            {((mode === "signup" && (emailVerificationRequired || codeSent)) ||
+              (mode === "reset" && !resetToken)) && (
+              <div>
+                <div className="row-between">
+                  <label className="field-label" htmlFor={codeId}>
+                    6-digit verification code
+                  </label>
+                  {mode === "reset" && (
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm"
+                      style={{ padding: "2px 6px", fontSize: 12 }}
+                      disabled={sendingCode || !email.trim()}
+                      onClick={() => void handleSendCode("PASSWORD_RESET")}
+                    >
+                      {sendingCode ? "Sending..." : "Resend code"}
+                    </button>
+                  )}
+                </div>
+                <input
+                  id={codeId}
+                  className="field-input mono"
+                  type="text"
+                  inputMode="numeric"
+                  pattern="[0-9]{6}"
+                  maxLength={6}
+                  autoComplete="one-time-code"
+                  value={verificationCode}
+                  onChange={(e) => setVerificationCode(e.target.value.replace(/\D/g, "").slice(0, 6))}
+                  placeholder="Enter 6-digit code"
+                  style={{ letterSpacing: "0.28em", fontWeight: 600 }}
+                  required
+                />
+              </div>
+            )}
 
             {mode === "invite" && (
               <div>
@@ -326,10 +475,23 @@ export const AuthGate: React.FC<Props> = ({
               </div>
             )}
 
+            {mode !== "forgot" && (
             <div>
-              <label className="field-label" htmlFor={passwordId}>
-                Password
-              </label>
+              <div className="row-between">
+                <label className="field-label" htmlFor={passwordId}>
+                  {mode === "reset" ? "New password" : "Password"}
+                </label>
+                {mode === "login" && (
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    style={{ padding: "2px 6px", fontSize: 12 }}
+                    onClick={() => { setError(""); setNotice(""); setMode("forgot"); }}
+                  >
+                    Forgot password?
+                  </button>
+                )}
+              </div>
               <div className="password-wrap">
                 <input
                   id={passwordId}
@@ -360,6 +522,8 @@ export const AuthGate: React.FC<Props> = ({
               </div>
             </div>
 
+            )}
+
             {error && (
               <div className="auth-alert" role="alert">
                 {error}
@@ -378,8 +542,21 @@ export const AuthGate: React.FC<Props> = ({
                   ? "Create Super Admin account"
                   : mode === "invite"
                     ? "Complete invite signup"
-                    : "Sign in"}
+                    : mode === "forgot"
+                      ? "Send 6-digit verification code"
+                      : mode === "reset"
+                        ? "Verify code & update password"
+                        : "Sign in"}
             </button>
+            {(mode === "forgot" || mode === "reset") && (
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                onClick={() => { setError(""); setNotice(""); setMode("login"); }}
+              >
+                Back to sign in
+              </button>
+            )}
           </form>
 
           {!allowSuperAdminSignup && mode === "login" && (

@@ -29,6 +29,30 @@ if not logger.handlers:
 async def lifespan(_app: FastAPI):
     settings.validate_production_settings()
     Path(settings.PHOTO_STORAGE_DIR).mkdir(parents=True, exist_ok=True)
+    try:
+        async with AsyncSessionLocal() as db:
+            dialect = db.bind.dialect.name if db.bind else ""
+            if dialect == "postgresql":
+                await db.execute(text("ALTER TABLE work_sites ADD COLUMN IF NOT EXISTS geofence_enabled BOOLEAN NOT NULL DEFAULT true"))
+                await db.execute(text(
+                    "CREATE TABLE IF NOT EXISTS password_reset_tokens ("
+                    "id UUID PRIMARY KEY, "
+                    "token VARCHAR(64) UNIQUE NOT NULL, "
+                    "user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE, "
+                    "expires_at TIMESTAMPTZ NOT NULL, "
+                    "used_at TIMESTAMPTZ NULL, "
+                    "created_at TIMESTAMPTZ NOT NULL DEFAULT NOW())"
+                ))
+                await db.execute(text(
+                    "CREATE TABLE IF NOT EXISTS email_verification_codes ("
+                    "id UUID PRIMARY KEY, email VARCHAR(160) NOT NULL, purpose VARCHAR(32) NOT NULL, "
+                    "code_hash VARCHAR(128) NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, "
+                    "expires_at TIMESTAMPTZ NOT NULL, used_at TIMESTAMPTZ NULL, "
+                    "created_at TIMESTAMPTZ NOT NULL DEFAULT NOW())"
+                ))
+                await db.commit()
+    except Exception as exc:
+        logger.warning("Startup schema check skipped: %s", exc)
     yield
 
 
@@ -72,6 +96,7 @@ app.include_router(inventory_router)
 
 
 @app.get("/health")
+@app.head("/health")
 async def health():
     return {"status": "ok", "service": settings.APP_NAME, "environment": settings.ENVIRONMENT}
 

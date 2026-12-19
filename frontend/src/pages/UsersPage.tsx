@@ -3,7 +3,9 @@ import {
   ArrowsClockwise,
   Check,
   Copy,
+  EnvelopeSimple,
   LinkSimple,
+  Key,
   PencilSimple,
   Plus,
   Prohibit,
@@ -26,6 +28,8 @@ interface UsersPageProps {
   onCopyInviteLink: (url: string) => void;
   onRegenerateInvite: (invite: InviteLink) => void;
   onRevokeInvite: (inviteId: string) => void;
+  onResetUserPassword?: (userId: string) => void;
+  onResendInviteEmail?: (invite: InviteLink) => void;
 }
 
 export const UsersPage: React.FC<UsersPageProps> = ({
@@ -40,6 +44,8 @@ export const UsersPage: React.FC<UsersPageProps> = ({
   onCopyInviteLink,
   onRegenerateInvite,
   onRevokeInvite,
+  onResetUserPassword,
+  onResendInviteEmail,
 }) => {
   const [tab, setTab] = useState<"users" | "org" | "invites">("users");
   const [copiedId, setCopiedId] = useState<string | null>(null);
@@ -175,6 +181,16 @@ export const UsersPage: React.FC<UsersPageProps> = ({
                         >
                           <PencilSimple size={13} /> Role / Team
                         </button>
+                          {onResetUserPassword && (
+                            <button
+                              type="button"
+                              className="btn btn-ghost btn-sm"
+                              title="Send password reset link"
+                              onClick={() => onResetUserPassword(u.id)}
+                            >
+                              <Key size={13} /> Reset pw
+                            </button>
+                          )}
                         {!u.isSuperAdmin && (
                           <button
                             type="button"
@@ -301,6 +317,17 @@ export const UsersPage: React.FC<UsersPageProps> = ({
                               {isCopied ? <Check size={13} /> : <Copy size={13} />}
                               {isCopied ? "Copied" : "Copy link"}
                             </button>
+                            {onResendInviteEmail && (
+                              <button
+                                type="button"
+                                className="btn btn-secondary btn-sm glass-interactive"
+                                style={{ whiteSpace: "nowrap" }}
+                                onClick={() => onResendInviteEmail(inv)}
+                                title="Send invitation directly to email"
+                              >
+                                <EnvelopeSimple size={13} /> Email invite
+                              </button>
+                            )}
                             <a
                               href={`https://wa.me/?text=${waText}`}
                               target="_blank"
