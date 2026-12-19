@@ -470,9 +470,7 @@ export const EmployeesPage: React.FC<EmployeesPageProps> = ({
               <article key={sh.id} className="surface-panel p-5 stack-4" style={{ opacity: sh.active ? 1 : 0.6 }}>
                 <div className="row-between">
                   <div className="row-gap-2">
-                    <span className="kpi-icon-badge kpi-tone-teal">
-                      <Clock size={16} weight="duotone" />
-                    </span>
+                    <Clock size={16} weight="duotone" style={{ color: "var(--text-muted)", flexShrink: 0 }} aria-hidden="true" />
                     <div>
                       <h2 className="section-title">{sh.name}</h2>
                       <div className="mono muted" style={{ fontSize: 12 }}>

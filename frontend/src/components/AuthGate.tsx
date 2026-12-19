@@ -270,7 +270,6 @@ export const AuthGate: React.FC<Props> = ({
 
         <section className="auth-panel" aria-labelledby={`${idPrefix}-title`}>
           <div className="auth-header">
-            <img src="/warden-logo.png" alt="Warden logo" className="auth-logo-img" />
             <div>
               <h1 id={`${idPrefix}-title`} className="auth-title">
                 {mode === "signup"
@@ -280,7 +279,7 @@ export const AuthGate: React.FC<Props> = ({
                     : mode === "forgot"
                       ? "Reset your password"
                       : mode === "reset"
-                        ? "Verify code & set password"
+                        ? "Set new password"
                         : "Sign in to Warden"}
               </h1>
               <p className="auth-subtitle">
@@ -299,7 +298,7 @@ export const AuthGate: React.FC<Props> = ({
 
           {!apiConnected && (
             <div className="auth-invite-banner row-between" role="status">
-              <span>Waking backend server...</span>
+              <span>Connecting to server</span>
               {onRetryConnection && (
                 <button
                   type="button"

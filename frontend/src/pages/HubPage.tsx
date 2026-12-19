@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { Buildings, CurrencyInr, Plus, UserCheck, WarningCircle } from "@phosphor-icons/react";
+import { Plus } from "@phosphor-icons/react";
 import { useTheme } from "../context/ThemeContext";
 import { LiquidSegmentedControl } from "../components/LiquidSegmentedControl";
 import {
@@ -131,41 +131,27 @@ export const HubPage: React.FC<HubPageProps> = ({
 
       <section className="kpi-grid" aria-label="Key operational metrics">
         <div className="surface-card">
-          <div className="kpi-head"><span className="kpi-label">Active sites</span><span className="kpi-icon-badge kpi-tone-teal"><Buildings size={16} weight="duotone" /></span></div>
-          <div className="row-between" style={{ marginTop: 8 }}>
-            <span className="kpi-value mono tabular">{sites.length}</span>
-            <span className="status-pill status-ok">Geofenced</span>
-          </div>
+          <div className="kpi-label">Active sites</div>
+          <div className="kpi-value mono tabular" style={{ marginTop: 8 }}>{sites.length}</div>
           <div className="kpi-foot">{employees.length} staff assigned</div>
         </div>
 
         <div className="surface-card">
-          <div className="kpi-head"><span className="kpi-label">Present today</span><span className="kpi-icon-badge kpi-tone-emerald"><UserCheck size={16} weight="duotone" /></span></div>
-          <div className="row-between" style={{ marginTop: 8 }}>
-            <span className="kpi-value mono tabular">{presentCount}/{employees.length}</span>
-            <span className="status-pill status-ok mono tabular">{attendancePct}%</span>
-          </div>
-          <div className="kpi-foot">{employees.length === 0 ? "No staff assigned yet" : `${presentCount} checked in today`}</div>
+          <div className="kpi-label">Present today</div>
+          <div className="kpi-value mono tabular" style={{ marginTop: 8 }}>{presentCount}/{employees.length}</div>
+          <div className="kpi-foot">{employees.length === 0 ? "No staff assigned yet" : `${attendancePct}% of assigned staff`}</div>
         </div>
 
         <div className="surface-card">
-          <div className="kpi-head"><span className="kpi-label">Low-stock SKUs</span><span className="kpi-icon-badge kpi-tone-amber"><WarningCircle size={16} weight="duotone" /></span></div>
-          <div className="row-between" style={{ marginTop: 8 }}>
-            <span className="kpi-value mono tabular">{lowStockItems.length}</span>
-            <span className={`status-pill ${lowStockItems.length > 0 ? "status-warn" : "status-ok"}`}>
-              {lowStockItems.length > 0 ? "Reorder due" : "Healthy"}
-            </span>
-          </div>
+          <div className="kpi-label">Low-stock SKUs</div>
+          <div className="kpi-value mono tabular" style={{ marginTop: 8, color: lowStockItems.length > 0 ? "var(--status-warn)" : undefined }}>{lowStockItems.length}</div>
           <div className="kpi-foot">{formatMoney(totalStockValue)} across {sites.length} sites</div>
         </div>
 
         <div className="surface-card">
-          <div className="kpi-head"><span className="kpi-label">Estimated net pay</span><span className="kpi-icon-badge kpi-tone-indigo"><CurrencyInr size={16} weight="duotone" /></span></div>
-          <div className="row-between" style={{ marginTop: 8 }}>
-            <span className="kpi-value mono tabular">{formatMoney(projectedPayroll)}</span>
-            <span className="status-pill status-neutral">{currentRun.status === "LOCKED" ? "Locked" : "Draft"}</span>
-          </div>
-          <div className="kpi-foot">{wageRules.filter((r) => r.active).length} active wage rules</div>
+          <div className="kpi-label">Estimated net pay</div>
+          <div className="kpi-value mono tabular" style={{ marginTop: 8 }}>{formatMoney(projectedPayroll)}</div>
+          <div className="kpi-foot">{currentRun.status === "LOCKED" ? "Locked" : "Draft"} · {wageRules.filter((r) => r.active).length} active rules</div>
         </div>
       </section>
 
@@ -206,7 +192,7 @@ export const HubPage: React.FC<HubPageProps> = ({
           <div className="chart-box">
             {n === 0 ? (
               <p className="muted" style={{ fontSize: 13, padding: "48px 0", textAlign: "center" }}>
-                No attendance or stock movement history recorded yet.
+                No attendance or stock moves recorded yet
               </p>
             ) : (
               <>
@@ -286,7 +272,7 @@ export const HubPage: React.FC<HubPageProps> = ({
               )}
             </div>
             {lowStockItems.length === 0 ? (
-              <p className="muted" style={{ fontSize: 13 }}>All SKUs above reorder thresholds.</p>
+              <p className="muted" style={{ fontSize: 13 }}>All SKUs above reorder level</p>
             ) : (
               <ul className="divider-list">
                 {lowStockItems.map((item) => (

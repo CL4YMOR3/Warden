@@ -2589,7 +2589,8 @@ function AppShell() {
             ))}
           </nav>
 
-          {(!liveUser || liveUser.is_superuser) && (
+          {(!liveUser || liveUser.is_superuser) &&
+            (page === "studio" || activeRoleId !== "role-super-admin") && (
             <div className="sidebar-section">
               <label className="field-label" htmlFor="session-role-select">
                 Session role preview
@@ -2612,18 +2613,6 @@ function AppShell() {
               </select>
             </div>
           )}
-        </div>
-
-        <div className="sidebar-footer">
-          <div className="telemetry-chip">
-            <span className="row-gap-2">
-              <span className="live-dot" />
-              <span>IST Sync</span>
-            </span>
-            <span className="mono muted">
-              {effectiveScopeAll ? "All sites" : `${visibleSites.length} site(s)`}
-            </span>
-          </div>
         </div>
       </aside>
 
