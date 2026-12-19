@@ -3,14 +3,10 @@ import { AnimatePresence, motion } from "framer-motion";
 import {
   ArrowLeft,
   ArrowRight,
-  Buildings,
   Check,
   CheckCircle,
   Compass,
   Copy,
-  Factory,
-  PaintBrushBroad,
-  SlidersHorizontal,
   UserPlus,
   X,
 } from "@phosphor-icons/react";
@@ -19,39 +15,7 @@ import { FIXED_TERMINOLOGY } from "../context/ThemeContext";
 import type { LiveAuthUser } from "./AuthGate";
 import { SiteLocationPicker } from "./SiteLocationPicker";
 
-export interface IndustryPreset {
-  id: string;
-  label: string;
-  desc: string;
-  accent: string;
-}
-
-const INDUSTRY_PRESETS: IndustryPreset[] = [
-  {
-    id: "contractor",
-    label: "Multi-site contractor",
-    desc: "Sites, crews, and site stock",
-    accent: "#0f766e",
-  },
-  {
-    id: "railway",
-    label: "Railway & industrial",
-    desc: "Freight yards, welders, and heavy stock",
-    accent: "#1d4ed8",
-  },
-  {
-    id: "interiors",
-    label: "Interior design",
-    desc: "Projects, rooms, and materials",
-    accent: "#7c3aed",
-  },
-  {
-    id: "general",
-    label: "General operations",
-    desc: "Attendance, stock, and wages",
-    accent: "#059669",
-  },
-];
+const ACCENT_SWATCHES = ["#0f766e", "#0284c7", "#4f46e5", "#7c3aed", "#db2777", "#e11d48", "#d97706", "#059669"];
 
 const ROLE_ACTIONS: Record<string, string[]> = {
   SiteSupervisor: ["Mark daily on-site attendance with GPS", "Issue materials for site use", "Submit worker leave and expense claims"],
@@ -82,7 +46,7 @@ export const WelcomeWizard: React.FC<WelcomeWizardProps> = ({
 
   const [step, setStep] = useState(0);
   const [orgName, setOrgName] = useState(user.org_name || "Warden Operations");
-  const [presetId, setPresetId] = useState("contractor");
+  const [accentHex, setAccentHex] = useState("#0f766e");
   const [siteName, setSiteName] = useState("");
   const [lat, setLat] = useState("23.8143");
   const [lng, setLng] = useState("86.4412");
@@ -95,25 +59,16 @@ export const WelcomeWizard: React.FC<WelcomeWizardProps> = ({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
-  const activePreset = INDUSTRY_PRESETS.find((p) => p.id === presetId) || INDUSTRY_PRESETS[0];
-
-  const renderPresetIcon = (id: string) => {
-    if (id === "railway") return <Factory size={18} weight="duotone" aria-hidden="true" />;
-    if (id === "interiors") return <PaintBrushBroad size={18} weight="duotone" aria-hidden="true" />;
-    if (id === "general") return <SlidersHorizontal size={18} weight="duotone" aria-hidden="true" />;
-    return <Buildings size={18} weight="duotone" aria-hidden="true" />;
-  };
-
   const handleSaveOrg = async (e: React.FormEvent) => {
     e.preventDefault();
     setError("");
     const trimmed = orgName.trim() || "Warden Operations";
-    onApplyOrgProfile({ orgName: trimmed, accent: activePreset.accent, terminology: FIXED_TERMINOLOGY });
+    onApplyOrgProfile({ orgName: trimmed, accent: accentHex, terminology: FIXED_TERMINOLOGY });
     if (apiConnected) {
       await wardenApi
         .updateBranding({
           org_name: trimmed,
-          accent_hex: activePreset.accent,
+          accent_hex: accentHex,
         })
         .catch(() => undefined);
     }
@@ -284,19 +239,28 @@ export const WelcomeWizard: React.FC<WelcomeWizardProps> = ({
                     />
                   </div>
                   <div>
-                    <div className="field-label">Pick your workflow preset</div>
-                    <div className="fre-preset-grid">
-                      {INDUSTRY_PRESETS.map((p) => (
+                    <span className="field-label">Accent color</span>
+                    <div className="row-gap-2">
+                      {ACCENT_SWATCHES.map((hex) => (
                         <button
-                          key={p.id}
+                          key={hex}
                           type="button"
-                          className={`fre-preset-btn ${presetId === p.id ? "selected" : ""}`}
-                          onClick={() => setPresetId(p.id)}
-                        >
-                          <span style={{ color: p.accent, display: "inline-flex" }}>{renderPresetIcon(p.id)}</span>
-                          <span className="fre-preset-title">{p.label}</span>
-                          <span className="fre-preset-desc">{p.desc}</span>
-                        </button>
+                          aria-label={`Accent ${hex}`}
+                          aria-pressed={accentHex === hex}
+                          onClick={() => setAccentHex(hex)}
+                          style={{
+                            width: 30,
+                            height: 30,
+                            borderRadius: 999,
+                            background: hex,
+                            border:
+                              accentHex === hex
+                                ? "2px solid var(--text-primary)"
+                                : "1px solid var(--border-strong)",
+                            boxShadow: accentHex === hex ? "0 0 0 2px var(--bg-card)" : "none",
+                            cursor: "pointer",
+                          }}
+                        />
                       ))}
                     </div>
                   </div>
