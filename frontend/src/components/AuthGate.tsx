@@ -248,37 +248,45 @@ export const AuthGate: React.FC<Props> = ({
 
   return (
     <main className="auth-shell">
+      <div className="auth-bg-media" aria-hidden="true">
+        <img
+          src="/warden-hero.webp"
+          alt=""
+          className="auth-hero-img"
+          loading="eager"
+          fetchPriority="high"
+          decoding="async"
+        />
+      </div>
+      <div className="auth-bg-scrim" aria-hidden="true" />
+
       <div className="auth-landing-grid">
-        <aside className="auth-hero-card" aria-label="Warden overview">
-          <img
-            src="/warden-hero.webp"
-            alt="Sunlit industrial steel and interior design operations studio"
-            className="auth-hero-img"
-            loading="eager"
-            fetchPriority="high"
-            decoding="async"
-          />
-          <div className="auth-hero-overlay">
-            <div className="auth-hero-brand">
-              <img src="/warden-logo.png" alt="Warden logo" className="auth-logo-img" />
-              <div>
-                <div className="auth-hero-wordmark">Warden</div>
-                <div className="auth-hero-tagline">Multi-site stock, attendance, and wages</div>
-              </div>
-            </div>
-            <div className="auth-hero-pills">
-              <span className="auth-hero-pill">
-                <Buildings size={14} weight="duotone" aria-hidden="true" /> Site geofencing
-              </span>
-              <span className="auth-hero-pill">
-                <Package size={14} weight="duotone" aria-hidden="true" /> Site stock ledger
-              </span>
-              <span className="auth-hero-pill">
-                <IdentificationCard size={14} weight="duotone" aria-hidden="true" /> Encrypted KYC
-              </span>
+        <header className="auth-hero-copy" aria-label="Warden overview">
+          <div className="auth-hero-brand">
+            <img src="/warden-logo.png" alt="Warden logo" className="auth-logo-img" />
+            <div>
+              <div className="auth-hero-wordmark">Warden</div>
+              <div className="auth-hero-tagline">Multi-site operations platform</div>
             </div>
           </div>
-        </aside>
+          <h2 className="auth-hero-headline">
+            Run every site from one clear ledger
+          </h2>
+          <p className="auth-hero-lead">
+            Geofenced attendance, live material balances, encrypted staff KYC, and locked payroll runs in one workspace.
+          </p>
+          <div className="auth-hero-pills">
+            <span className="auth-hero-pill">
+              <Buildings size={14} weight="duotone" aria-hidden="true" /> Site geofencing
+            </span>
+            <span className="auth-hero-pill">
+              <Package size={14} weight="duotone" aria-hidden="true" /> Site stock ledger
+            </span>
+            <span className="auth-hero-pill">
+              <IdentificationCard size={14} weight="duotone" aria-hidden="true" /> Encrypted KYC
+            </span>
+          </div>
+        </header>
 
         <section className="auth-panel" aria-labelledby={`${idPrefix}-title`}>
           <div className="auth-header">

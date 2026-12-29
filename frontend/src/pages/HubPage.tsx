@@ -101,12 +101,20 @@ export const HubPage: React.FC<HubPageProps> = ({
 
   return (
     <div className="stack-6">
-      {(canCreateSite || canCrudEmployees || canMoveInventory || canManageUsers) && (
-        <section className="surface-panel p-4 row-between" aria-label="Quick actions" style={{ gap: 12 }}>
-          <span className="kpi-label" style={{ margin: 0 }}>Quick actions</span>
-          <div className="row-gap-2">
+      <section className="hub-hero row-between" aria-label="Workspace overview" style={{ gap: 16 }}>
+        <div>
+          <div className="hub-hero-eyebrow">Live Operations</div>
+          <h2 className="hub-hero-title">
+            {sites.length} active {sites.length === 1 ? "site" : "sites"} in view
+          </h2>
+          <p className="hub-hero-meta">
+            {employees.length} staff assigned · {presentCount} present today ({attendancePct}%) · {lowStockItems.length} low-stock {lowStockItems.length === 1 ? "SKU" : "SKUs"}
+          </p>
+        </div>
+        {(canCreateSite || canCrudEmployees || canMoveInventory || canManageUsers) && (
+          <div className="row-gap-2" aria-label="Quick actions" role="group">
             {canCreateSite && (
-              <button type="button" className="btn btn-secondary btn-sm glass-interactive" onClick={onCreateSite}>
+              <button type="button" className="btn btn-primary btn-sm glass-interactive" onClick={onCreateSite}>
                 <Plus size={13} weight="bold" aria-hidden="true" /> Create site
               </button>
             )}
@@ -126,8 +134,8 @@ export const HubPage: React.FC<HubPageProps> = ({
               </button>
             )}
           </div>
-        </section>
-      )}
+        )}
+      </section>
 
       <section className="kpi-grid" aria-label="Key operational metrics">
         <div className="surface-card">
