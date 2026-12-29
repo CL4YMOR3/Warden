@@ -9,7 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.audit import record_audit
 from app.core.db import get_db
-from app.core.rbac import AuthContext, require_permission
+from app.core.rbac import AuthContext, assert_site_access, require_permission
 from app.modules.attendance.models import AttendanceRecord
 from app.modules.payroll.calculator import compute_detailed_breakdown, compute_line_pay
 from app.modules.payroll.models import PayrollLine, PayrollRun, WageProfile, WageRule
@@ -88,9 +88,13 @@ async def list_wage_profiles(
 @router.post("/wage-profiles", response_model=WageProfileOut)
 async def upsert_wage_profile(
     payload: WageProfileUpsert,
-    _: AuthContext = Depends(require_permission("payroll:run")),
+    auth: AuthContext = Depends(require_permission("payroll:run")),
     db: AsyncSession = Depends(get_db),
 ):
+    emp = (await db.execute(select(Employee).where(Employee.id == payload.employee_id))).scalar_one_or_none()
+    if not emp:
+        raise HTTPException(status_code=404, detail="Employee not found")
+    assert_site_access(auth, emp.site_id)
     profile = (
         await db.execute(select(WageProfile).where(WageProfile.employee_id == payload.employee_id))
     ).scalar_one_or_none()
@@ -142,13 +146,14 @@ async def get_employee_wage_breakdown(
     period_start: date,
     period_end: date,
     exit_settlement: bool = False,
-    _: AuthContext = Depends(require_permission("payroll:read")),
+    auth: AuthContext = Depends(require_permission("payroll:read")),
     db: AsyncSession = Depends(get_db),
 ):
     emp = (await db.execute(select(Employee).where(Employee.id == employee_id))).scalar_one_or_none()
     prof = (await db.execute(select(WageProfile).where(WageProfile.employee_id == employee_id))).scalar_one_or_none()
     if not emp or not prof:
         raise HTTPException(status_code=404, detail="Employee or wage profile not found")
+    assert_site_access(auth, emp.site_id)
 
     records = (
         await db.execute(
@@ -197,6 +202,8 @@ async def generate_payroll_run(
     auth: AuthContext = Depends(require_permission("payroll:run")),
     db: AsyncSession = Depends(get_db),
 ):
+    if auth.allowed_site_ids() is not None:
+        raise HTTPException(status_code=403, detail="Site-scoped roles cannot generate org-wide payroll runs")
     profiles = list((await db.execute(select(WageProfile))).scalars().all())
     run = PayrollRun(
         period_start=payload.period_start,
@@ -265,6 +272,8 @@ async def lock_payroll_run(
     run = (await db.execute(select(PayrollRun).where(PayrollRun.id == run_id))).scalar_one_or_none()
     if not run:
         raise HTTPException(status_code=404, detail="Payroll run not found")
+    if auth.allowed_site_ids() is not None:
+        raise HTTPException(status_code=403, detail="Site-scoped roles cannot lock org-wide payroll runs")
     if run.status == "LOCKED":
         raise HTTPException(status_code=409, detail="Payroll run already locked")
 
@@ -296,15 +305,26 @@ async def list_payroll_runs(
     )
 
 
+def _csv_safe(val: object) -> str:
+    s = str(val)
+    return f"'{s}" if s and s[0] in ("=", "+", "-", "@", "\t", "\r") else s
+
+
 @router.get("/runs/{run_id}/export.csv")
 async def export_payroll_csv(
     run_id: UUID,
-    _: AuthContext = Depends(require_permission("payroll:read")),
+    auth: AuthContext = Depends(require_permission("payroll:read")),
     db: AsyncSession = Depends(get_db),
 ):
     run = (await db.execute(select(PayrollRun).where(PayrollRun.id == run_id))).scalar_one_or_none()
     if not run:
         raise HTTPException(status_code=404, detail="Payroll run not found")
+    allowed_sites = auth.allowed_site_ids()
+    allowed_emp_ids: set[UUID] | None = None
+    if allowed_sites is not None:
+        allowed_emp_ids = set(
+            (await db.execute(select(Employee.id).where(Employee.site_id.in_(allowed_sites)))).scalars().all()
+        )
 
     buf = io.StringIO()
     writer = csv.writer(buf)
@@ -312,16 +332,18 @@ async def export_payroll_csv(
         ["employee_id", "payable_days", "overtime_hours", "daily_rate", "gross_pay", "ot_pay", "deductions", "net_pay"]
     )
     for line in run.lines:
+        if allowed_emp_ids is not None and line.employee_id not in allowed_emp_ids:
+            continue
         writer.writerow(
             [
-                str(line.employee_id),
-                str(line.payable_days),
-                str(line.overtime_hours),
-                str(line.snapshot_daily_rate),
-                str(line.gross_pay),
-                str(line.ot_pay),
-                str(line.deductions),
-                str(line.net_pay),
+                _csv_safe(line.employee_id),
+                _csv_safe(line.payable_days),
+                _csv_safe(line.overtime_hours),
+                _csv_safe(line.snapshot_daily_rate),
+                _csv_safe(line.gross_pay),
+                _csv_safe(line.ot_pay),
+                _csv_safe(line.deductions),
+                _csv_safe(line.net_pay),
             ]
         )
     return Response(

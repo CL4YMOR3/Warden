@@ -1,5 +1,5 @@
 from datetime import datetime, timezone
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -37,6 +37,14 @@ async def update_branding(
 ):
     row = await _get_or_create_branding(db)
     data = payload.model_dump(exclude_unset=True)
+    if data.get("logo_url"):
+        lu = str(data["logo_url"]).strip()
+        if not (lu.startswith("https://") or lu.startswith("http://") or lu.startswith("/")):
+            raise HTTPException(status_code=400, detail="logo_url must be http(s) or a relative path")
+    if data.get("logo_data_url"):
+        ldu = str(data["logo_data_url"]).strip()
+        if not ldu.startswith(("data:image/png;", "data:image/jpeg;", "data:image/webp;")):
+            raise HTTPException(status_code=400, detail="logo_data_url must be a PNG, JPEG, or WebP data URI")
     for k, v in data.items():
         if k in {"terminology", "enabled_modules"} and isinstance(v, dict):
             merged = dict(getattr(row, k) or {})

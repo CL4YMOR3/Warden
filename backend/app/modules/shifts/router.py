@@ -148,7 +148,7 @@ async def get_employee_photo(
     return Response(
         content=emp.photo_data,
         media_type=emp.photo_content_type or "image/jpeg",
-        headers={"Cache-Control": "private, max-age=86400"},
+        headers={"Cache-Control": "private, max-age=86400", "X-Content-Type-Options": "nosniff"},
     )
 
 
@@ -285,6 +285,13 @@ async def upload_employee_photo(
     raw = await file.read()
     if len(raw) > MAX_PHOTO_BYTES:
         raise HTTPException(status_code=400, detail="Photo exceeds 2 MB limit")
+    is_valid_magic = (
+        (file.content_type == "image/jpeg" and raw.startswith(b"\xff\xd8\xff"))
+        or (file.content_type == "image/png" and raw.startswith(b"\x89PNG\r\n\x1a\n"))
+        or (file.content_type == "image/webp" and len(raw) >= 12 and raw[:4] == b"RIFF" and raw[8:12] == b"WEBP")
+    )
+    if not is_valid_magic:
+        raise HTTPException(status_code=400, detail="Uploaded file content does not match declared image type")
 
     ext = ALLOWED_PHOTO_TYPES[file.content_type]
     if settings.STORAGE_BACKEND.lower() == "db":
@@ -400,6 +407,7 @@ async def assign_shift(
     if not emp:
         raise HTTPException(status_code=404, detail="Employee not found")
     assert_scope_access(auth, "department", emp.department_id)
+    assert_site_access(auth, emp.site_id)
 
     assignment = ShiftAssignment(**payload.model_dump())
     db.add(assignment)
@@ -421,6 +429,9 @@ async def list_assignments(
     allowed = auth.allowed_scope_ids("department")
     if allowed is not None:
         stmt = stmt.where(Employee.department_id.in_(allowed))
+    allowed_sites = auth.allowed_site_ids()
+    if allowed_sites is not None:
+        stmt = stmt.where(Employee.site_id.in_(allowed_sites))
     return list((await db.execute(stmt)).scalars().all())
 
 

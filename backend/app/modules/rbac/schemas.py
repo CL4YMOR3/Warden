@@ -6,7 +6,7 @@ from pydantic import BaseModel, ConfigDict, EmailStr, Field
 
 class LoginRequest(BaseModel):
     email: EmailStr
-    password: str
+    password: str = Field(max_length=128)
 
 
 class SignupRequest(BaseModel):
@@ -49,6 +49,7 @@ class UserMeOut(BaseModel):
     roles: list[str]
     permissions: list[str]
     scopes: dict[str, list[UUID]]
+    site_scope_mode: str = "ALL"
 
 
 class TokenResponse(BaseModel):

@@ -14,7 +14,17 @@ export interface LiveAuthUser {
   roles: string[];
   permissions: string[];
   scopes?: Record<string, string[]>;
+  site_scope_mode?: string;
 }
+
+const formatRoleLabel = (name: string): string => {
+  const k = name.trim().toLowerCase();
+  if (k === "superadmin") return "Super Admin";
+  if (k === "hrmanager") return "HR Manager";
+  if (k === "sitesupervisor") return "Site Supervisor";
+  if (k === "storekeeper") return "Store Keeper";
+  return name;
+};
 
 interface Props {
   apiConnected: boolean;
@@ -328,7 +338,7 @@ export const AuthGate: React.FC<Props> = ({
 
           {inviteInfo && mode === "invite" && (
             <div className="auth-invite-banner" role="status">
-              Joining <strong>{inviteInfo.org_name}</strong> as <strong>{inviteInfo.role_name}</strong> ({inviteInfo.team_name})
+              Joining <strong>{inviteInfo.org_name}</strong> as <strong>{formatRoleLabel(inviteInfo.role_name)}</strong> ({inviteInfo.team_name})
             </div>
           )}
 

@@ -4,7 +4,7 @@ import secrets
 from uuid import UUID
 import jwt
 from fastapi import APIRouter, Cookie, Depends, HTTPException, Request, Response, status
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.audit import record_audit
@@ -70,6 +70,7 @@ def _serialize_me(ctx: AuthContext) -> UserMeOut:
         roles=sorted(ctx.roles),
         permissions=sorted(ctx.permissions),
         scopes={k: sorted(v) for k, v in ctx.scopes.items()},
+        site_scope_mode=ctx.site_scope_mode,
     )
 
 
@@ -370,7 +371,10 @@ async def signup(
 
 
 @router.get("/auth/invites/{token}", response_model=InvitePreviewOut)
-async def preview_invite(token: str, db: AsyncSession = Depends(get_db)):
+async def preview_invite(token: str, request: Request, db: AsyncSession = Depends(get_db)):
+    client_ip = request.client.host if request.client else "unknown"
+    if not await _login_limiter.allow_shared(db, f"invprev:{client_ip}"):
+        raise HTTPException(status_code=429, detail="Too many invite lookup attempts")
     invite = (
         await db.execute(select(Invite).where(Invite.token == token, Invite.status == "PENDING"))
     ).scalar_one_or_none()
@@ -494,9 +498,11 @@ async def create_custom_role(
     auth: AuthContext = Depends(require_permission("rbac:manage")),
     db: AsyncSession = Depends(get_db),
 ):
-    exists = (await db.execute(select(Role).where(Role.name == payload.name))).scalar_one_or_none()
+    exists = (await db.execute(select(Role).where(func.lower(Role.name) == payload.name.strip().lower()))).scalar_one_or_none()
     if exists:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Role name already exists")
+    if payload.name.strip().lower().replace(" ", "") == "superadmin":
+        raise HTTPException(status_code=400, detail="Cannot create a role named SuperAdmin")
 
     perms = []
     if payload.permission_codes:
@@ -541,6 +547,8 @@ async def update_role(
         raise HTTPException(status_code=400, detail="SuperAdmin role cannot be modified")
 
     if payload.name is not None:
+        if payload.name.strip().lower().replace(" ", "") == "superadmin":
+            raise HTTPException(status_code=400, detail="Cannot rename a role to SuperAdmin")
         role.name = payload.name
     if payload.description is not None:
         role.description = payload.description
@@ -682,7 +690,13 @@ async def update_user(
         lowered = [n.strip().lower() for n in payload.role_names]
         user.roles = list((await db.execute(select(Role).where(func.lower(Role.name).in_(lowered)))).scalars().all())
     if payload.scopes is not None:
-        user.scopes = [UserScope(scope_type=s.scope_type, scope_id=s.scope_id) for s in payload.scopes]
+        deduped = list(dict.fromkeys((s.scope_type, s.scope_id) for s in payload.scopes))
+        await db.execute(delete(UserScope).where(UserScope.user_id == user.id))
+        await db.flush()
+        db.expire(user, ["scopes"])
+        for stype, sid in deduped:
+            db.add(UserScope(user_id=user.id, scope_type=stype, scope_id=sid))
+        await db.flush()
 
     await record_audit(
         db,
@@ -896,6 +910,9 @@ async def reset_password(
     request: Request,
     db: AsyncSession = Depends(get_db),
 ):
+    client_ip = request.client.host if request.client else "unknown"
+    if not await _login_limiter.allow_shared(db, f"reset:{client_ip}"):
+        raise HTTPException(status_code=429, detail="Too many password reset attempts. Try again shortly.")
     now = datetime.now(timezone.utc)
     user: User | None = None
     if payload.email and payload.code:

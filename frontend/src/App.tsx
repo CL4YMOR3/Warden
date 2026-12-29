@@ -849,6 +849,8 @@ function AppShell() {
       if (Array.isArray(scopedSiteIds) && scopedSiteIds.length > 0) {
         return sites.filter((s) => scopedSiteIds.includes(s.id));
       }
+      if (liveUser.site_scope_mode === "ALL") return sites;
+      if (liveUser.site_scope_mode === "ASSIGNED") return [];
       if (activeRole.scopeMode === "ALL") return sites;
       return [];
     }
@@ -858,7 +860,8 @@ function AppShell() {
 
   const effectiveScopeAll =
     liveUser && !liveUser.is_superuser
-      ? !(Array.isArray(liveUser.scopes?.site) && liveUser.scopes!.site.length > 0) && activeRole.scopeMode === "ALL"
+      ? !(Array.isArray(liveUser.scopes?.site) && liveUser.scopes!.site.length > 0) &&
+        (liveUser.site_scope_mode === "ALL" || (!liveUser.site_scope_mode && activeRole.scopeMode === "ALL"))
       : activeRole.scopeMode === "ALL";
 
   const visibleSiteIds = useMemo(() => new Set(visibleSites.map((s) => s.id)), [visibleSites]);
@@ -880,6 +883,75 @@ function AppShell() {
       setSelectedSiteId(visibleSites[0].id);
     }
   }, [visibleSites, visibleSiteIds, selectedSiteId]);
+
+  useEffect(() => {
+    if (page !== "users" || !apiConnected || !liveUser) return;
+    const canReadRbac =
+      liveUser.is_superuser ||
+      (liveUser.permissions || []).includes("*") ||
+      (liveUser.permissions || []).includes("rbac:read");
+    if (!canReadRbac) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const [usersRes, invRes] = await Promise.allSettled([
+          wardenApi.listUsers(),
+          wardenApi.listInvites(),
+        ]);
+        if (cancelled) return;
+        const resolveRid = (roleName: string | undefined, isSuper?: boolean) => {
+          if (isSuper) return "role-super-admin";
+          const clean = (roleName || "").trim().toLowerCase();
+          const found = roles.find(
+            (r) =>
+              (r.backendName && r.backendName.trim().toLowerCase() === clean) ||
+              r.name.trim().toLowerCase() === clean ||
+              r.id === roleSlotFor(clean)
+          );
+          return found ? found.id : "role-exec";
+        };
+        if (usersRes.status === "fulfilled" && Array.isArray(usersRes.value)) {
+          setUsers(
+            usersRes.value.map((u: any) => ({
+              id: String(u.id),
+              name: u.full_name || u.email,
+              email: u.email,
+              roleId: resolveRid(u.roles?.[0], Boolean(u.is_superuser)),
+              team: u.team_name || "Operations",
+              managerId: u.manager_id ? String(u.manager_id) : null,
+              assignedSites: Array.isArray(u.scopes?.site) ? u.scopes.site.map(String) : [],
+              status: u.is_active ? "ACTIVE" : "SUSPENDED",
+              isSuperAdmin: Boolean(u.is_superuser),
+              joinedAt: (u.onboarded_at || todayIso()).slice(0, 10),
+            }))
+          );
+        }
+        if (invRes.status === "fulfilled" && Array.isArray(invRes.value)) {
+          const origin = typeof window !== "undefined" ? window.location.origin : "http://localhost:5173";
+          setInvites(
+            invRes.value.map((iv: any) => ({
+              id: String(iv.id),
+              name: iv.invitee_name || undefined,
+              email: iv.email,
+              roleId: resolveRid(iv.role_name, false),
+              team: iv.team_name || "Operations",
+              managerId: iv.manager_id ? String(iv.manager_id) : null,
+              assignedSites: Array.isArray(iv.assigned_site_ids) ? iv.assigned_site_ids.map(String) : [],
+              status: iv.status || "PENDING",
+              token: String(iv.token || ""),
+              url: `${origin}/invite/${iv.token}`,
+              expiresAt: (iv.expires_at || todayIso()).slice(0, 10),
+            }))
+          );
+        }
+      } catch {
+        // Keep current cached users/invites on transient error
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [page, apiConnected, liveUser]);
 
   const navItems = useMemo(() => {
     const items: { id: PageId; label: string; shortLabel: string; icon: React.ReactNode; visible: boolean }[] = [
@@ -2713,12 +2785,12 @@ function AppShell() {
             {liveUser && (
               <div
                 className="chip chip-neutral topbar-user-chip"
-                style={{ maxWidth: 220, overflow: "hidden" }}
-                title={`${liveUser.full_name} (${liveUser.is_superuser ? activeRole.name : displayRoleLabelFor(liveUser.roles?.[0] || activeRole.name)})`}
+                style={{ maxWidth: 260, overflow: "hidden", gap: 6, padding: "0 12px" }}
+                title={`${liveUser.full_name} · ${liveUser.is_superuser ? activeRole.name : displayRoleLabelFor(liveUser.roles?.[0] || activeRole.name)}`}
               >
                 <span className="truncate" style={{ fontWeight: 600 }}>{liveUser.full_name}</span>
-                <span style={{ opacity: 0.5 }}>·</span>
-                <span className="truncate" style={{ opacity: 0.8 }}>
+                <span style={{ opacity: 0.45, flexShrink: 0 }} aria-hidden="true">·</span>
+                <span className="truncate" style={{ opacity: 0.82 }}>
                   {liveUser.is_superuser
                     ? activeRole.name
                     : displayRoleLabelFor(liveUser.roles?.[0] || activeRole.name)}

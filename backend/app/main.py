@@ -56,7 +56,15 @@ async def lifespan(_app: FastAPI):
     yield
 
 
-app = FastAPI(title=settings.APP_NAME, version="1.0.0", lifespan=lifespan)
+is_prod = settings.ENVIRONMENT.lower() == "production"
+app = FastAPI(
+    title=settings.APP_NAME,
+    version="1.0.0",
+    lifespan=lifespan,
+    docs_url=None if is_prod else "/docs",
+    redoc_url=None if is_prod else "/redoc",
+    openapi_url=None if is_prod else "/openapi.json",
+)
 
 app.add_middleware(
     CORSMiddleware,
@@ -71,6 +79,12 @@ app.add_middleware(
 async def structured_logging_middleware(request: Request, call_next):
     start = time.perf_counter()
     response = await call_next(request)
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    response.headers.setdefault("Permissions-Policy", "geolocation=(self), camera=(self), microphone=()")
+    if settings.ENVIRONMENT.lower() == "production":
+        response.headers.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
     duration_ms = round((time.perf_counter() - start) * 1000, 2)
     logger.info(
         json.dumps(
@@ -108,9 +122,14 @@ async def health_ready():
             await db.execute(text("SELECT 1"))
         return {"status": "ready", "database": "connected"}
     except Exception as exc:
+        logger.error("Readiness DB check failed: %s", exc)
         return JSONResponse(
             status_code=503,
-            content={"status": "unavailable", "database": "error", "detail": str(exc)},
+            content={
+                "status": "unavailable",
+                "database": "error",
+                "detail": "Database unavailable" if settings.ENVIRONMENT.lower() == "production" else str(exc),
+            },
         )
 
 
