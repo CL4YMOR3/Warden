@@ -62,6 +62,23 @@ export const StudioPage: React.FC<StudioPageProps> = ({
 
   return (
     <div className="stack-5">
+      <section className="hub-hero row-between" aria-label="Studio overview" style={{ gap: 16 }}>
+        <div>
+          <div className="hub-hero-eyebrow">Workspace Studio</div>
+          <h2 className="hub-hero-title">
+            {branding.org_name || "Organization"} configuration
+          </h2>
+          <p className="hub-hero-meta">
+            {roles.length} role definitions · {sites.length} active {sites.length === 1 ? "site" : "sites"} · Surface: {branding.glass_preset}
+          </p>
+        </div>
+        {tab === "rbac" && canManageRbac && (
+          <button type="button" className="btn btn-primary glass-interactive" onClick={onOpenRoleModal}>
+            <Plus size={14} /> New custom role
+          </button>
+        )}
+      </section>
+
       <div className="row-between">
         <LiquidSegmentedControl
           layoutId="studio-section-tabs"
@@ -73,12 +90,6 @@ export const StudioPage: React.FC<StudioPageProps> = ({
             { value: "branding", label: "Organization & appearance" },
           ]}
         />
-
-        {tab === "rbac" && canManageRbac && (
-          <button type="button" className="btn btn-primary glass-interactive" onClick={onOpenRoleModal}>
-            <Plus size={14} /> New custom role
-          </button>
-        )}
       </div>
 
       {tab === "rbac" ? (

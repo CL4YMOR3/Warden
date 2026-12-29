@@ -116,6 +116,38 @@ export const WagesPage: React.FC<WagesPageProps> = ({
 
   return (
     <div className="stack-5">
+      <section className="hub-hero row-between" aria-label="Payroll overview" style={{ gap: 16 }}>
+        <div>
+          <div className="hub-hero-eyebrow">Payroll &amp; Settlements</div>
+          <h2 className="hub-hero-title">
+            {activeRun.label} · {activeRun.status === "LOCKED" ? "Locked" : "Draft"}
+          </h2>
+          <p className="hub-hero-meta">
+            {rows.length} staff in view · {activeRuleCount} active wage {activeRuleCount === 1 ? "rule" : "rules"} · {runs.length} recorded pay {runs.length === 1 ? "run" : "runs"}
+          </p>
+        </div>
+        <div className="row-gap-2" style={{ flexWrap: "wrap" }}>
+          {tab === "runs" ? (
+            <>
+              <button type="button" className="btn btn-secondary glass-interactive" onClick={onExportCsv}>
+                <Download size={14} /> Export CSV
+              </button>
+              {canManageRules && activeRun.status === "DRAFT" && runs.some((r) => r.id === activeRun.id) && (
+                <button type="button" className="btn btn-primary glass-interactive" onClick={onRequestLockRun}>
+                  <Lock size={14} /> Lock run
+                </button>
+              )}
+            </>
+          ) : (
+            canManageRules && (
+              <button type="button" className="btn btn-primary glass-interactive" onClick={onOpenRuleModal}>
+                <Plus size={14} /> New wage rule
+              </button>
+            )
+          )}
+        </div>
+      </section>
+
       <div className="row-between">
         <LiquidSegmentedControl
           layoutId="wages-section-tabs"
@@ -128,75 +160,47 @@ export const WagesPage: React.FC<WagesPageProps> = ({
           ]}
         />
 
-        <div className="row-gap-2" style={{ flexWrap: "wrap" }}>
-          {tab === "runs" ? (
-            <>
-              <select
-                className="field-input"
-                style={{ width: "auto" }}
-                aria-label="Select pay run"
-                value={activeRun.id}
-                onChange={(e) => onSelectRun(e.target.value)}
-              >
-                {runs.length === 0 ? (
-                  <option value={activeRun.id}>{activeRun.label} (DRAFT)</option>
-                ) : (
-                  runs.map((r) => (
-                    <option key={r.id} value={r.id}>
-                      {r.label} ({r.status})
-                    </option>
-                  ))
-                )}
-              </select>
-              {canManageRules && onGenerateRun && (
-                <>
-                  <input
-                    type="month"
-                    className="field-input"
-                    style={{ width: "auto" }}
-                    aria-label="Pay run month"
-                    value={genMonth}
-                    onChange={(e) => setGenMonth(e.target.value)}
-                  />
-                  <button
-                    type="button"
-                    className="btn btn-secondary"
-                    disabled={generating}
-                    onClick={() => void handleGenerate()}
-                  >
-                    <Plus size={14} /> {generating ? "Generating..." : "Generate monthly run"}
-                  </button>
-                </>
+        {tab === "runs" && (
+          <div className="row-gap-2" style={{ flexWrap: "wrap" }}>
+            <select
+              className="field-input"
+              style={{ width: "auto" }}
+              aria-label="Select pay run"
+              value={activeRun.id}
+              onChange={(e) => onSelectRun(e.target.value)}
+            >
+              {runs.length === 0 ? (
+                <option value={activeRun.id}>{activeRun.label} (DRAFT)</option>
+              ) : (
+                runs.map((r) => (
+                  <option key={r.id} value={r.id}>
+                    {r.label} ({r.status})
+                  </option>
+                ))
               )}
-              <button
-                type="button"
-                className="btn btn-secondary"
-                onClick={onExportCsv}
-              >
-                <Download size={14} /> Export CSV
-              </button>
-              {canManageRules && activeRun.status === "DRAFT" && runs.some((r) => r.id === activeRun.id) && (
+            </select>
+            {canManageRules && onGenerateRun && (
+              <>
+                <input
+                  type="month"
+                  className="field-input"
+                  style={{ width: "auto" }}
+                  aria-label="Pay run month"
+                  value={genMonth}
+                  onChange={(e) => setGenMonth(e.target.value)}
+                />
                 <button
                   type="button"
-                  className="btn btn-primary"
-                  onClick={onRequestLockRun}
+                  className="btn btn-secondary glass-interactive"
+                  disabled={generating}
+                  onClick={() => void handleGenerate()}
                 >
-                  <Lock size={14} /> Lock run
+                  <Plus size={14} /> {generating ? "Generating..." : "Generate monthly run"}
                 </button>
-              )}
-            </>
-          ) : (
-            canManageRules && (
-              <button
-                type="button"
-                className="btn btn-primary"
-                onClick={onOpenRuleModal}
-              >
-                <Plus size={14} /> New wage rule
-              </button>
-            )
-          )}
-        </div>
+              </>
+            )}
+          </div>
+        )}
       </div>
 
       {tab === "runs" ? (

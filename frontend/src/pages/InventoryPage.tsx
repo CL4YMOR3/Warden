@@ -85,6 +85,23 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({
 
   return (
     <div className="stack-5">
+      <section className="hub-hero row-between" aria-label="Inventory overview" style={{ gap: 16 }}>
+        <div>
+          <div className="hub-hero-eyebrow">Material Ledger</div>
+          <h2 className="hub-hero-title">
+            {items.length} catalog {items.length === 1 ? "SKU" : "SKUs"} across {sites.length} {sites.length === 1 ? "site" : "sites"}
+          </h2>
+          <p className="hub-hero-meta">
+            {stock.length} active balance {stock.length === 1 ? "row" : "rows"} · {stock.filter((s) => s.onHand <= s.reorderAt).length} at or below reorder level · {ledger.length} ledger {ledger.length === 1 ? "move" : "moves"}
+          </p>
+        </div>
+        {tab === "items" && canMove && (
+          <button type="button" className="btn btn-primary glass-interactive" onClick={() => onOpenItemModal(null)}>
+            <Plus size={15} weight="bold" /> New SKU
+          </button>
+        )}
+      </section>
+
       <div className="row-between">
         <LiquidSegmentedControl
           layoutId="inventory-view-tabs"
@@ -103,7 +120,7 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({
             <select
               aria-label="Filter by site"
               className="field-input"
-              style={{ width: "auto", padding: "6px 10px", fontSize: 13 }}
+              style={{ width: "auto", padding: "6px 12px", fontSize: 13 }}
               value={siteFilter}
               onChange={(e) => setSiteFilter(e.target.value)}
             >
@@ -121,7 +138,7 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({
                 cursor: "pointer",
                 padding: "6px 12px",
                 borderRadius: 999,
-                background: "var(--content-card-bg)",
+                background: "var(--glass-l2-bg)",
                 border: "1px solid var(--border-strong)",
               }}
             >
@@ -129,12 +146,6 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({
               <span>Low stock only</span>
             </label>
           </div>
-        )}
-
-        {tab === "items" && canMove && (
-          <button type="button" className="btn btn-primary glass-interactive" onClick={() => onOpenItemModal(null)}>
-            <Plus size={15} weight="bold" /> New SKU
-          </button>
         )}
       </div>
 

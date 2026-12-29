@@ -120,6 +120,21 @@ export const UsersPage: React.FC<UsersPageProps> = ({
 
   return (
     <div className="stack-5">
+      <section className="hub-hero row-between" aria-label="Users overview" style={{ gap: 16 }}>
+        <div>
+          <div className="hub-hero-eyebrow">Access Control</div>
+          <h2 className="hub-hero-title">
+            {users.filter((u) => u.status === "ACTIVE").length} active {users.filter((u) => u.status === "ACTIVE").length === 1 ? "member" : "members"} across {teams.length} {teams.length === 1 ? "team" : "teams"}
+          </h2>
+          <p className="hub-hero-meta">
+            {users.length} total accounts · {invites.filter((i) => i.status === "PENDING").length} pending {invites.filter((i) => i.status === "PENDING").length === 1 ? "invite" : "invites"} · {roles.length} configured roles
+          </p>
+        </div>
+        <button type="button" className="btn btn-primary glass-interactive" onClick={onOpenInviteModal}>
+          <Plus size={15} weight="bold" /> Send invite link
+        </button>
+      </section>
+
       <div className="row-between">
         <LiquidSegmentedControl
           layoutId="users-section-tabs"
@@ -132,10 +147,6 @@ export const UsersPage: React.FC<UsersPageProps> = ({
             { value: "invites", label: `Invite links (${invites.filter((i) => i.status === "PENDING").length})` },
           ]}
         />
-
-        <button type="button" className="btn btn-primary glass-interactive" onClick={onOpenInviteModal}>
-          <Plus size={15} weight="bold" /> Send invite link
-        </button>
       </div>
 
       {tab === "users" && (

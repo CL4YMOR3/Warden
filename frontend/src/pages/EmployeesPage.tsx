@@ -151,6 +151,36 @@ export const EmployeesPage: React.FC<EmployeesPageProps> = ({
 
   return (
     <div className="stack-5">
+      <section className="hub-hero row-between" aria-label="Staff overview" style={{ gap: 16 }}>
+        <div>
+          <div className="hub-hero-eyebrow">Workforce Directory</div>
+          <h2 className="hub-hero-title">
+            {employees.filter((e) => !e.isLeft).length} active staff across {sites.length} {sites.length === 1 ? "site" : "sites"}
+          </h2>
+          <p className="hub-hero-meta">
+            {employees.filter((e) => e.faceEnrolled && !e.isLeft).length} face-enrolled · {employees.filter((e) => e.isLeft).length} exited · {shifts.length} work {shifts.length === 1 ? "shift" : "shifts"}
+          </p>
+        </div>
+        {tab === "directory" && canCrud && (
+          <button
+            type="button"
+            className="btn btn-primary glass-interactive"
+            onClick={() => onOpenEmployeeModal(null, sites[0]?.id || "")}
+          >
+            <UserPlus size={15} weight="bold" /> Add staff
+          </button>
+        )}
+        {tab === "shifts" && canCrud && (
+          <button
+            type="button"
+            className="btn btn-primary glass-interactive"
+            onClick={() => onOpenShiftModal(null)}
+          >
+            <Plus size={15} weight="bold" /> New shift
+          </button>
+        )}
+      </section>
+
       <div className="row-between">
         <LiquidSegmentedControl
           layoutId="employees-section-tabs"
@@ -168,7 +198,7 @@ export const EmployeesPage: React.FC<EmployeesPageProps> = ({
             <select
               aria-label="Filter by site"
               className="field-input"
-              style={{ width: "auto", padding: "6px 10px", fontSize: 13 }}
+              style={{ width: "auto", padding: "6px 12px", fontSize: 13 }}
               value={siteFilter}
               onChange={(e) => setSiteFilter(e.target.value)}
             >
@@ -180,7 +210,7 @@ export const EmployeesPage: React.FC<EmployeesPageProps> = ({
             <select
               aria-label="Filter by status"
               className="field-input"
-              style={{ width: "auto", padding: "6px 10px", fontSize: 13 }}
+              style={{ width: "auto", padding: "6px 12px", fontSize: 13 }}
               value={statusFilter}
               onChange={(e) => setStatusFilter(e.target.value as "ALL" | "ACTIVE" | "LEFT")}
             >
@@ -188,26 +218,7 @@ export const EmployeesPage: React.FC<EmployeesPageProps> = ({
               <option value="ACTIVE">Active</option>
               <option value="LEFT">Left</option>
             </select>
-            {canCrud && (
-              <button
-                type="button"
-                className="btn btn-primary glass-interactive"
-                onClick={() => onOpenEmployeeModal(null, sites[0]?.id || "")}
-              >
-                <UserPlus size={15} weight="bold" /> Add staff
-              </button>
-            )}
           </div>
-        )}
-
-        {tab === "shifts" && canCrud && (
-          <button
-            type="button"
-            className="btn btn-primary glass-interactive"
-            onClick={() => onOpenShiftModal(null)}
-          >
-            <Plus size={15} weight="bold" /> New shift
-          </button>
         )}
       </div>
 

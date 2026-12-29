@@ -645,7 +645,10 @@ ul { list-style: none; padding: 0; }
 .site-card:hover {
   border-color: var(--accent-border);
   background: var(--bg-card);
-  box-shadow: var(--lg-specular), var(--lg-ring), 0 12px 28px -10px rgba(15, 23, 42, 0.13);
+  box-shadow: var(--lg-specular), var(--lg-ring), var(--lg-ambient-glow);
+}
+.site-card.selected {
+  box-shadow: var(--lg-specular), 0 0 0 1px var(--accent), var(--lg-ambient-glow);
 }
 
 .p-5 { padding: var(--space-4); }

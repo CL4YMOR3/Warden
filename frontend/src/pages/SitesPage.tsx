@@ -200,6 +200,18 @@ export const SitesPage: React.FC<SitesPageProps> = ({
 
   return (
     <div className="stack-5">
+      <section className="hub-hero row-between" aria-label="Sites overview" style={{ gap: 16 }}>
+        <div>
+          <div className="hub-hero-eyebrow">Field Sites</div>
+          <h2 className="hub-hero-title">
+            {sites.length} active {sites.length === 1 ? "site" : "sites"} in scope
+          </h2>
+          <p className="hub-hero-meta">
+            {employees.filter((e) => !e.isLeft && (e.statusToday === "PRESENT" || e.statusToday === "CHECKED_IN")).length}/{employees.filter((e) => !e.isLeft).length} staff checked in today · {sites.filter((s) => s.geofenceEnabled !== false).length} geofences enforced
+          </p>
+        </div>
+      </section>
+
       <section className="grid-3" aria-label="Work sites">
         {sites.map((s) => {
           const emps = employees.filter((e) => e.siteId === s.id && !e.isLeft);
@@ -210,8 +222,8 @@ export const SitesPage: React.FC<SitesPageProps> = ({
             <button
               key={s.id}
               type="button"
-              className="surface-card site-card"
-              style={{ borderColor: selected ? "var(--accent)" : "var(--border-hairline)" }}
+              className={`surface-card site-card${selected ? " selected" : ""}`}
+              style={{ borderColor: selected ? "var(--accent)" : undefined }}
               onClick={() => {
                 onSelectSite(s.id);
                 setGeoOpen(false);
