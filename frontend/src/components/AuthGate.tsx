@@ -255,6 +255,8 @@ export const AuthGate: React.FC<Props> = ({
             alt="Sunlit industrial steel and interior design operations studio"
             className="auth-hero-img"
             loading="eager"
+            fetchPriority="high"
+            decoding="async"
           />
           <div className="auth-hero-overlay">
             <div className="auth-hero-brand">

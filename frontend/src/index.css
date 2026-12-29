@@ -141,7 +141,7 @@
 html, body {
   margin: 0;
   padding: 0;
-  min-height: 100vh;
+  min-height: 100dvh;
   max-width: 100%;
   overflow-x: clip;
   background-color: var(--bg-app);
@@ -319,7 +319,7 @@ ul { list-style: none; padding: 0; }
 
 .app-shell {
   display: flex;
-  min-height: 100vh;
+  min-height: 100dvh;
   width: 100%;
   max-width: 100%;
   overflow-x: clip;
@@ -352,7 +352,7 @@ ul { list-style: none; padding: 0; }
 .sidebar-shell {
   width: 248px;
   flex-shrink: 0;
-  height: 100vh;
+  height: 100dvh;
   background: var(--lg-chrome-bg);
   backdrop-filter: blur(var(--chrome-blur)) saturate(var(--chrome-sat)) brightness(var(--chrome-bright));
   -webkit-backdrop-filter: blur(var(--chrome-blur)) saturate(var(--chrome-sat)) brightness(var(--chrome-bright));

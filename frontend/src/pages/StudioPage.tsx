@@ -99,10 +99,13 @@ export const StudioPage: React.FC<StudioPageProps> = ({
                           value={draftRoleName}
                           onChange={(e) => setDraftRoleName(e.target.value)}
                           onKeyDown={(e) => {
-                            if (e.key === "Enter" && draftRoleName.trim().length >= 2) {
+                            if (e.key === "Enter") {
                               e.preventDefault();
-                              void onRenameRole(role.id, draftRoleName.trim());
-                              setEditingRoleId(null);
+                              if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                              if (draftRoleName.trim().length >= 2) {
+                                void onRenameRole(role.id, draftRoleName.trim());
+                                setEditingRoleId(null);
+                              }
                             } else if (e.key === "Escape") {
                               setEditingRoleId(null);
                             }

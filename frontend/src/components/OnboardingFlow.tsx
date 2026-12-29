@@ -120,18 +120,18 @@ export const OnboardingFlow: React.FC<OnboardingFlowProps> = ({
             <div className="grid-2">
               <div>
                 <label className="field-label">Full name</label>
-                <input className="field-input" required value={fullName} onChange={(e) => setFullName(e.target.value)} />
+                <input className="field-input" autoComplete="name" required value={fullName} onChange={(e) => setFullName(e.target.value)} />
               </div>
               <div>
                 <label className="field-label">Work email</label>
-                <input type="email" className="field-input" required value={email} disabled={!!invite} onChange={(e) => setEmail(e.target.value)} />
+                <input type="email" className="field-input" autoComplete="username" spellCheck={false} required value={email} disabled={!!invite} onChange={(e) => setEmail(e.target.value)} />
               </div>
             </div>
 
             <div className="grid-2">
               <div>
                 <label className="field-label">Password</label>
-                <input type="password" className="field-input" required value={password} onChange={(e) => setPassword(e.target.value)} />
+                <input type="password" className="field-input" autoComplete="new-password" required value={password} onChange={(e) => setPassword(e.target.value)} />
               </div>
               {mode === "invite" && (
                 <div>

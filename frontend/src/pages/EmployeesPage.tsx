@@ -141,7 +141,7 @@ export const EmployeesPage: React.FC<EmployeesPageProps> = ({
         }}
       >
         {emp.photoDataUrl ? (
-          <img src={emp.photoDataUrl} alt={emp.name} />
+          <img src={emp.photoDataUrl} alt={emp.name} loading="lazy" decoding="async" />
         ) : (
           initials
         )}
